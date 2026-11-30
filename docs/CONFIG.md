@@ -49,7 +49,12 @@ JSON-validated, so a broken file can never be saved.
   takes effect without a restart); `PC_TOKEN` env always wins and is **not**
   hot-reloaded (deployment-time setting). The live token is never sent to the
   browser: `GET /api/config` redacts it, and a PUT that leaves it redacted
-  restores the on-disk value. Changing it logs out all clients.
+  restores the on-disk value. Changing it invalidates raw-token logins at once;
+  2FA session cookies stay valid.
+- `cmd` — command started in new sessions (default `pi`). One setting, three
+  names: the config `cmd`, the env `PI_CMD` (legacy alias), and the `pi` field
+  in `/api/sessions` (legacy name from when only pi was started) — they are
+  the same value.
 - `twoFA` — `"required"` forces enrollment at login while no secret is set;
   `"optional"` only asks for the code once one is enrolled. Absent = 2FA off.
 - `totp` — the enrolled base32 TOTP secret. Filled in automatically by the
@@ -91,7 +96,7 @@ Each host is `{ "name": …, "ssh"?: …, "cmd"?: …, "enabled"?: false }`.
 | `PC_HOST` | bind address |
 | `PC_TOKEN` | access token (empty = auth disabled, dev mode) |
 | `PC_TLS` | only the literal value `false` disables TLS (anything else = https) |
-| `PI_CMD` | command started in new sessions (default `pi`); a top-level config `cmd` takes precedence |
+| `PI_CMD` | legacy alias of the top-level config `cmd` — command started in new sessions (default `pi`); the config `cmd` takes precedence. The same value is exposed as the `pi` field in `/api/sessions` (legacy name) |
 | `PC_CONFIG_FILE` | config file path (default `./config.json`) |
 
 ## Running & daemonizing
@@ -181,8 +186,9 @@ editing it needs no restart.
 ## The ⚙ config editor
 
 Edits `config.json` through a friendly form. `hosts` / per-host `cmd` apply
-immediately; `port`, `token`, `tls`, `cert`, `key`, `pollMs`, `netDisplay`,
-`twoFA` need a server restart (changing the token logs out all clients). The
+immediately, and the `token` is hot-reloaded (changing it invalidates raw-token
+logins at once; 2FA session cookies stay valid). `port`, `tls`, `cert`, `key`,
+`pollMs`, `netDisplay`, `twoFA` need a server restart. The
 write is atomic and JSON-validated — a broken file can never be saved. The same
 modal has a **two-factor** panel (shows the 2FA state, disables it with a
 6-digit code) and a **Log out** button (ends this browser's session — with 2FA

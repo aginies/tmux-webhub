@@ -217,8 +217,10 @@ const log = {
       try {
         const obj = { ts: new Date().toISOString(), level, scope, msg };
         for (const [k, v] of entries) obj[k] = v;
-        fs.writeSync(logFileFd, JSON.stringify(obj) + '\n');
-        if (fs.fstatSync(logFileFd).size >= LOG_FILE_MAX) logFileRotate();
+        const line = JSON.stringify(obj) + '\n';
+        fs.writeSync(logFileFd, line);
+        logFileSize += Buffer.byteLength(line);
+        if (logFileSize >= LOG_FILE_MAX) logFileRotate();
       } catch { /* the file sink is best-effort and must never take the server down */ }
     }
   },
@@ -233,6 +235,7 @@ const log = {
 const LOG_FILE_MAX = 5 * 1024 * 1024;
 let logFile = null;
 let logFileFd = null;
+let logFileSize = 0; // in-memory size: avoids an fstatSync syscall per log line
 function logFileRotate() {
   try {
     fs.closeSync(logFileFd);
@@ -241,6 +244,7 @@ function logFileRotate() {
       if (fs.existsSync(from)) fs.renameSync(from, `${logFile}.${i + 1}`);
     }
     logFileFd = fs.openSync(logFile, 'a');
+    logFileSize = fs.fstatSync(logFileFd).size;
   } catch { logFileFd = null; }
 }
 function logFileInit() {
@@ -250,6 +254,7 @@ function logFileInit() {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     logFile = p;
     logFileFd = fs.openSync(p, 'a');
+    logFileSize = fs.fstatSync(logFileFd).size;
     log.info('log', `file logging → ${p} (rotates at 5 MB × 3)`);
   } catch (e) {
     console.error(`tmux-webhub: cannot open logFile ${p} (${e.message}) — file logging off`);
@@ -349,7 +354,7 @@ function hostByName(name) {
   return (hostByNameMap && hostByNameMap.get(name)) || null;
 }
 // called after we write the config ourselves: don't wait out the stat gate
-function configTouched() { cfgStatAt = 0; tokenCache.statAt = 0; presetsCache.statAt = 0; }
+function configTouched() { cfgStatAt = 0; tokenCache.statAt = 0; presetsCache.statAt = 0; totpCache.statAt = 0; }
 
 // run a command on a host (locally, or through ssh); non-interactive, so -T is fine.
 // Remote: args are shell-quoted into ONE command string, because ssh joins argv with
@@ -825,8 +830,15 @@ function genTotpSecret() {
 // The enrolled secret lives in config.json ("totp") and is LIVE (enroll/disable
 // write it without a restart): stat-gated like the host list, so per-request cost
 // is zero until the file's mtime changes.
-let totpCache = { mtimeNs: null, secret: null };
+let totpCache = { mtimeNs: null, secret: null, statAt: 0 };
 function totpSecret() {
+  const now = Date.now();
+  // time-gate the statSync like token()/loadHosts (totpSecret() runs on every request
+  // in 2FA mode): a null secret is NEVER gated — a secret added by a direct file edit
+  // must be noticed at once (raw-token auth has to stop immediately), mirroring
+  // token()'s "empty value is never gated" rule.
+  if (totpCache.secret !== null && now - totpCache.statAt < CFG_STAT_GATE_MS) return totpCache.secret;
+  totpCache.statAt = now;
   try {
     const mtimeNs = fs.statSync(CONFIG_FILE, { bigint: true }).mtimeNs;
     if (totpCache.mtimeNs !== mtimeNs) {
@@ -835,7 +847,7 @@ function totpSecret() {
       // the user out — with twoFA:"required" the login page will offer enrollment)
       let secret = null;
       if (typeof c.totp === 'string' && c.totp.length >= 16 && c.totp.length <= 64 && b32decode(c.totp)) secret = c.totp;
-      totpCache = { mtimeNs, secret };
+      totpCache = { mtimeNs, secret, statAt: now };
     }
   } catch { /* unreadable → keep the last good value */ }
   return totpCache.secret;
@@ -845,7 +857,7 @@ function setTotpSecretInConfig(secret) {
   if (secret) cfg.totp = secret; else delete cfg.totp;
   const werr = writeConfigAtomic(cfg);
   if (werr) return werr;
-  totpCache.mtimeNs = null; // our own write: don't wait out the stat gate
+  totpCache.mtimeNs = null; totpCache.statAt = 0; // our own write: don't wait out the stat gate
   return null;
 }
 // ---------- 2FA sessions: random cookie → in-memory map (30 days) ----------
@@ -1180,7 +1192,8 @@ async function handleApiRename(req, res, send) {
 
 // ---------- config editing: GET redacted file, PUT validated JSON (atomic write) ----------
 // Hosts/cmd edits hot-reload (loadHosts checks mtime) and invalidate the poll cache so the
-// next GET /api/sessions sees them. port/token/tls/cert/key are read at startup → restart.
+// next GET /api/sessions sees them. port/tls/cert/key are read at startup → restart
+// (the token is hot-reloaded too — see token()).
 // The live token is never sent to the browser: GET redacts it to REDACTED, and a PUT that
 // leaves it redacted restores the on-disk value (so editing other fields doesn't wipe it).
 const REDACTED = '__REDACTED__';
@@ -1218,10 +1231,11 @@ async function handleApiConfig(req, res, send) {
         return send(400, { error: 'host contains invalid characters' });
       }
     }
-    // Validate pollMs
+    // Validate pollMs — same bounds as the startup clamp (1000–60000), so a saved
+    // value can never be silently clamped on the next start
     if (parsed.pollMs !== undefined) {
-      if (!Number.isInteger(parsed.pollMs) || parsed.pollMs < 250) {
-        return send(400, { error: 'pollMs must be an integer >= 250' });
+      if (!Number.isInteger(parsed.pollMs) || parsed.pollMs < 1000 || parsed.pollMs > 60000) {
+        return send(400, { error: 'pollMs must be an integer between 1000 and 60000' });
       }
     }
     // Validate tls
@@ -1823,13 +1837,13 @@ function cleanupWsRateMap() {
     }
   }
 }
-setInterval(cleanupWsRateMap, 60000);
+setInterval(cleanupWsRateMap, 60000).unref();
 
 function isWsRateLimited(ip) {
   const now = Date.now();
   let data = wsConnectionsByIp.get(ip);
   if (!data) {
-    data = { count: 0, timestamps: [] };
+    data = { timestamps: [] };
     wsConnectionsByIp.set(ip, data);
   }
   // Remove old timestamps
@@ -1838,7 +1852,6 @@ function isWsRateLimited(ip) {
     return true;
   }
   data.timestamps.push(now);
-  data.count++;
   return false;
 }
 

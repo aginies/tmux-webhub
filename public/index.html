@@ -707,7 +707,7 @@
 <div id="cfg-bg">
   <div class="modal" id="cfg-modal">
     <h2 id="cfg-title">config.json</h2>
-    <div class="cfg-note">hosts / cmd apply immediately · port, token, tls, cert, key, pollMs, netDisplay, twoFA need a server restart · changing the token logs out all clients</div>
+    <div class="cfg-note">hosts / cmd apply immediately · token is hot-reloaded (changing it logs out raw-token clients at once; 2FA session cookies stay valid) · port, tls, cert, key, pollMs, netDisplay, twoFA need a server restart</div>
     <!-- id must not collide with the "Session tabs" checkbox's id (cfg-tabs) —
          getElementById would resolve to whichever comes first in the document -->
     <div id="cfg-mtabs" class="cfg-tabs">
@@ -731,7 +731,7 @@
         </div>
         <div class="cfg-field">
           <label for="cfg-pollMs">Poll interval (ms)</label>
-          <input id="cfg-pollMs" type="number" min="250" max="60000" inputmode="numeric" placeholder="5000">
+          <input id="cfg-pollMs" type="number" min="1000" max="60000" inputmode="numeric" placeholder="5000">
           <span class="cfg-hint">needs restart</span>
         </div>
         <div class="cfg-field chk">
@@ -932,7 +932,7 @@
 <script src="/vendor/xterm.js"></script>
 <script src="/vendor/xterm-addon-fit.js"></script>
 <script src="/vendor/town-art.js"></script>
-<script src="/vendor/space-art.js?v=2"></script>
+<script src="/vendor/space-art.js"></script>
 <script src="/town.js"></script>
 <script src="/app.js"></script>
 </body>

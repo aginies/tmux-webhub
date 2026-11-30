@@ -41,6 +41,11 @@
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const hash = (s) => { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return Math.abs(h); };
+  // HTML-escape for the one value interpolated into the tooltip's innerHTML: the
+  // session's cwd is user-controllable (tmux's pane_current_path can be any directory
+  // name — `mkdir '<img src=x>' && cd there`), so it must not reach innerHTML raw.
+  // Host names are NAME_RE-validated server-side, so only cwd needs escaping.
+  const escHtml = (s) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   // Minion crew on duty? (⚙ → Crew). Read live so a mid-scene switch applies.
   const minionMode = () => { const m = window.WhCrew && window.WhCrew.mode; return m === 'minions' || m === 'evil'; };
   const evilMode = () => (window.WhCrew && window.WhCrew.mode) === 'evil';
@@ -51,6 +56,7 @@
   const WEAPONS = ['gun', 'banana', 'sword', 'plunger', 'fish', 'bat'];  // crazy brawl weapons
   const ANTIC_DUR = 3.2;      // s an antic lasts
   const FIGHT_WINDOW = 10;    // s bucket a brawl assignment lives in
+  const CHECK_MS = 1800;      // ms the ✓ ("report done") shows at the front desk
   // byte formatting for the network console (the header readout has its own copy in app.js)
   const fmtB = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : Math.round(b) + ' B';
   const fmtBps = (b) => fmtB(b) + '/s';
@@ -1026,9 +1032,6 @@
 
     /* ---------- idle agents: front-desk check-in (✓), then nap / water / bus ---------- */
 
-    // how long the ✓ ("report done") shows at the front desk
-    checkMs() { return 1800; }
-
     // stand to the left of the reception counter, facing it — the report spot
     frontPos(b) {
       const cx = b.doorX * TT, cy = (b.counter.y + 1) * TT - 8;
@@ -1961,7 +1964,7 @@
         if (hover.type === 'pod') {
           const s = this.sessions.get(hover.key);
           const st = s ? (s.activity ? 'active' : 'idle') : '—';
-          tip.innerHTML = '<b></b><span class="dim"> · ' + hover.info.b.hostKey + ' · ' + st + (s && s.cwd ? ' · ' + s.cwd : '') + ' · click to attach</span>';
+          tip.innerHTML = '<b></b><span class="dim"> · ' + hover.info.b.hostKey + ' · ' + st + (s && s.cwd ? ' · ' + escHtml(s.cwd) : '') + ' · click to attach</span>';
           tip.firstChild.textContent = hover.name;
         } else if (hover.type === 'agent') {
           tip.innerHTML = '<b></b><span class="dim"> · ' + hover.info.b.hostKey + ' · click to rename</span>';
@@ -2061,7 +2064,7 @@
           const dur = this.walkDur(nap);
           if (nap.phase === 'to-front' && t - nap.start >= dur) {
             map.set(key, { ...nap, phase: 'checking', start: t });
-          } else if (nap.phase === 'checking' && t - nap.start >= this.checkMs() / 1000) {
+          } else if (nap.phase === 'checking' && t - nap.start >= CHECK_MS / 1000) {
             const fp = this.frontPos(nap.b);
             const p = nap.p;
             if (p && p.spot) {
