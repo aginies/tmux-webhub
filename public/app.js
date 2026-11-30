@@ -1792,6 +1792,7 @@ $('ns-ok').onclick = async () => {
   const cmd = $('ns-cmd').value.trim() || undefined;
   if (!host) { $('ns-err').textContent = 'no reachable host'; return; }
   // mirrors NAME_RE in server.js (and valid_name in pitux) — keep in sync
+  if (!name) { $('ns-err').textContent = 'name: required (start with letter/digit, then letters, digits, . _ -)'; return; }
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) { $('ns-err').textContent = 'name: start with letter/digit, then letters, digits, . _ -'; return; }
   const ok = $('ns-ok');
   ok.disabled = true; // guard against double-submit while the POST is in flight
