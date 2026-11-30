@@ -158,7 +158,8 @@ Session names must start with a letter/digit and contain only letters, digits,
 `cmdPresets` is a list of `{ "label", "cmd", "icon" }` — the chips rendered above
 the command field in the **+New** modal (List and Space view share it). `label`
 defaults to the first word of `cmd`; `icon` is either a built-in name
-(`pi`, `bolt`, `gemini`, `bash`, `claude`, `robot`, `term`) or any literal emoji/glyph
+(`pi`, `bolt`, `gemini`, `bash`, `claude`, `opencode`, `aider`, `copilot`,
+`codex`, `robot`, `term`) or any literal emoji/glyph
 (`"icon": "🤖"`). At most 24 entries, `cmd` ≤ 512 chars and without newlines —
 anything else is dropped, so a broken preset can never reach the shell.
 
