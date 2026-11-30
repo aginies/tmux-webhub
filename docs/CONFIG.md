@@ -14,6 +14,10 @@ JSON-validated, so a broken file can never be saved.
   "cert": ".certs/cert.pem",
   "key": ".certs/key.pem",
   "cmd": "pi",
+  "cmdPresets": [
+    { "label": "Gemini", "cmd": "gemini", "icon": "gemini" },
+    { "label": "Pi-Bolt", "cmd": "pi-bolt", "icon": "bolt" }
+  ],
   "pollMs": 5000,
   "netDisplay": true,
   "twoFA": "required",
@@ -35,6 +39,7 @@ JSON-validated, so a broken file can never be saved.
 | `tls` | boolean | `true` | **restart** |
 | `cert` / `key` | path | `.certs/cert.pem` / `.certs/key.pem` | **restart** |
 | `cmd` | string | `pi` (or `PI_CMD`) | immediate (per-host default command) |
+| `cmdPresets` | array | pi · pi-bolt · gemini · bash · claude | live (the **+New** modal's icon chips) |
 | `pollMs` | ms | `5000` (clamped 1000–60000) | **restart** |
 | `netDisplay` | boolean | `true` | **restart** — header bandwidth readout, the Space-view network console (drawn on the map right of the Town Hall, in the manifest's style) and the `net` field in `/api/sessions` |
 | `twoFA` | `"required"` \| `"optional"` | off | **restart** |
@@ -50,6 +55,10 @@ JSON-validated, so a broken file can never be saved.
 - `totp` — the enrolled base32 TOTP secret. Filled in automatically by the
   login-page enrollment (QR + confirm code) or by the ⚙ editor. An invalid value
   is ignored (treated as not enrolled, so you're never locked out).
+
+- `cmdPresets` — the quick-command chips shown above the command field in the
+  **+New** modal (see [Quick-command presets](#quick-command-presets)). Absent →
+  the built-in list; `[]` → no chips (the free-text field only).
 
 ## Hosts
 
@@ -129,8 +138,10 @@ then `npm uninstall -g tmux-webhub` and `rm -rf ~/.tmux-webhub`.
 
 ## Creating sessions
 
-- Web: **"+New"** → pick host, tmux name, working directory, command. The
-  command started is the host's `cmd` (default `pi`). The directory field
+- Web: **"+New"** → pick host, tmux name, working directory, command. Tap one of
+  the icon chips (pi · pi-bolt · gemini · bash · claude) to fill the command, or
+  type any command yourself; leaving it blank uses the host's `cmd` (default
+  `pi`). The directory field
   autocompletes: subdirectories of the current path on the chosen host (local or
   over ssh) appear as you type — click one to descend a level, type `.` to
   include dot-dirs, empty field = the host's home.
@@ -141,6 +152,30 @@ then `npm uninstall -g tmux-webhub` and `rm -rf ~/.tmux-webhub`.
 
 Session names must start with a letter/digit and contain only letters, digits,
 `.` `_` `-` (tmux target safety).
+
+## Quick-command presets
+
+`cmdPresets` is a list of `{ "label", "cmd", "icon" }` — the chips rendered above
+the command field in the **+New** modal (List and Space view share it). `label`
+defaults to the first word of `cmd`; `icon` is either a built-in name
+(`pi`, `bolt`, `gemini`, `bash`, `claude`, `robot`, `term`) or any literal emoji/glyph
+(`"icon": "🤖"`). At most 24 entries, `cmd` ≤ 512 chars and without newlines —
+anything else is dropped, so a broken preset can never reach the shell.
+
+```json
+{
+  "cmdPresets": [
+    { "label": "Codex", "cmd": "codex", "icon": "term" },
+    { "label": "Editor", "cmd": "vim", "icon": "📝" },
+    { "label": "Shell", "cmd": "bash" }
+  ]
+}
+```
+
+The chip matching the selected host's default command is marked with a `•`, and
+tapping a selected chip again clears the field (back to "blank = host default").
+The list is read from `config.json` on the fly (same stat gate as the hosts), so
+editing it needs no restart.
 
 ## The ⚙ config editor
 

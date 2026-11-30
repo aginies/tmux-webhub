@@ -1379,6 +1379,7 @@ function firstLoadStatus(text) {
 const DEFAULT_POLL_MS = 5000;
 let pollMs = DEFAULT_POLL_MS;
 let defaultCmd = 'pi'; // server's PI_CMD — placeholder for the +New command field
+let cmdPresets = [];   // quick-command chips for the +New modal (from the server)
 let refreshTimer = null;
 let refreshing = false;
 function setConnBanner(msg) {
@@ -1420,6 +1421,11 @@ async function refresh() {
     netFails = 0;
     if (Number.isFinite(d.pollMs) && d.pollMs > 0) pollMs = d.pollMs;
     if (typeof d.pi === 'string' && d.pi) defaultCmd = d.pi;
+    // the preset list can change with config.json — re-render only when it differs
+    if (Array.isArray(d.cmdPresets) && JSON.stringify(d.cmdPresets) !== JSON.stringify(cmdPresets)) {
+      cmdPresets = d.cmdPresets;
+      renderCmdPresets();
+    }
     if (d.net) setNetReadout(d.net); else clearNetReadout(); // netDisplay: false
     // While a host's enable/disable toggle is in flight, a stale in-flight poll
     // must not snap it back to its old value (the "off → on → off" flicker).
@@ -1680,6 +1686,74 @@ $('ns-cwd').addEventListener('focus', fetchDirs);
 $('ns-cwd').addEventListener('blur', () => setTimeout(hideDirs, 150)); // let the suggestion click land first
 $('ns-host').addEventListener('change', scheduleDirs);
 
+// ---------- quick-command presets (+New modal icon chips) ----------
+// Icons are a closed map: a preset's `icon` either names one of these or is
+// rendered literally (an emoji from config.json), so config text can never
+// inject markup here. The five brand glyphs are the real logos (fetched from
+// the web, 2026-11-30): pi — earendil-works/pi favicon (pixel π), bolt —
+// opensec-git/Pi-Bolt logo.svg, gemini/bash/claude — Simple Icons (googlegemini
+// #8E75B2, gnubash #4EAA25, anthropic in Claude terracotta #D97757 — the
+// simple-icons hex #191919 is the Anthropic company mark, invisible on the
+// dark chip). Brand colors are baked into the fills; the chip label/border
+// still follow the theme.
+const CMD_ICONS = {
+  pi: '<svg viewBox="0 0 4 4" shape-rendering="crispEdges" aria-hidden="true"><rect x="0" y="0" width="3" height="1" fill="#E48A7A"/><rect x="2" y="1" width="1" height="1" fill="#E48A7A"/><rect x="0" y="1" width="1" height="3" fill="#4F8EB3"/><rect x="1" y="2" width="1" height="1" fill="#4F8EB3"/><rect x="3" y="2" width="1" height="2" fill="#EAB65D"/></svg>',
+  bolt: '<svg viewBox="0 0 800 800" aria-hidden="true"><polygon fill="#F7C04A" points="540,100 220,460 390,460"/><polygon fill="#E9A42C" points="540,100 390,460 430,320"/><polygon fill="#4C96EA" points="430,320 390,460 300,700"/><polygon fill="#2A78D6" points="430,320 300,700 600,320"/></svg>',
+  gemini: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#8E75B2" d="M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81"/></svg>',
+  bash: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4EAA25" d="M21.038,4.9l-7.577-4.498C13.009,0.134,12.505,0,12,0c-0.505,0-1.009,0.134-1.462,0.403L2.961,4.9 C2.057,5.437,1.5,6.429,1.5,7.503v8.995c0,1.073,0.557,2.066,1.462,2.603l7.577,4.497C10.991,23.866,11.495,24,12,24 c0.505,0,1.009-0.134,1.461-0.402l7.577-4.497c0.904-0.537,1.462-1.529,1.462-2.603V7.503C22.5,6.429,21.943,5.437,21.038,4.9z M15.17,18.946l0.013,0.646c0.001,0.078-0.05,0.167-0.111,0.198l-0.383,0.22c-0.061,0.031-0.111-0.007-0.112-0.085L14.57,19.29 c-0.328,0.136-0.66,0.169-0.872,0.084c-0.04-0.016-0.057-0.075-0.041-0.142l0.139-0.584c0.011-0.046,0.036-0.092,0.069-0.121 c0.012-0.011,0.024-0.02,0.036-0.026c0.022-0.011,0.043-0.014,0.062-0.006c0.229,0.077,0.521,0.041,0.802-0.101 c0.357-0.181,0.596-0.545,0.592-0.907c-0.003-0.328-0.181-0.465-0.613-0.468c-0.55,0.001-1.064-0.107-1.072-0.917 c-0.007-0.667,0.34-1.361,0.889-1.8l-0.007-0.652c-0.001-0.08,0.048-0.168,0.111-0.2l0.37-0.236 c0.061-0.031,0.111,0.007,0.112,0.087l0.006,0.653c0.273-0.109,0.511-0.138,0.726-0.088c0.047,0.012,0.067,0.076,0.048,0.151 l-0.144,0.578c-0.011,0.044-0.036,0.088-0.065,0.116c-0.012,0.012-0.025,0.021-0.038,0.028c-0.019,0.01-0.038,0.013-0.057,0.009 c-0.098-0.022-0.332-0.073-0.699,0.113c-0.385,0.195-0.52,0.53-0.517,0.778c0.003,0.297,0.155,0.387,0.681,0.396 c0.7,0.012,1.003,0.318,1.01,1.023C16.105,17.747,15.736,18.491,15.17,18.946z M19.143,17.859c0,0.06-0.008,0.116-0.058,0.145 l-1.916,1.164c-0.05,0.029-0.09,0.004-0.09-0.056v-0.494c0-0.06,0.037-0.093,0.087-0.122l1.887-1.129 c0.05-0.029,0.09-0.004,0.09,0.056V17.859z M20.459,6.797l-7.168,4.427c-0.894,0.523-1.553,1.109-1.553,2.187v8.833 c0,0.645,0.26,1.063,0.66,1.184c-0.131,0.023-0.264,0.039-0.398,0.039c-0.42,0-0.833-0.114-1.197-0.33L3.226,18.64 c-0.741-0.44-1.201-1.261-1.201-2.142V7.503c0-0.881,0.46-1.702,1.201-2.142l7.577-4.498c0.363-0.216,0.777-0.33,1.197-0.33 c0.419,0,0.833,0.114,1.197,0.33l7.577,4.498c0.624,0.371,1.046,1.013,1.164,1.732C21.686,6.557,21.12,6.411,20.459,6.797z"/></svg>',
+  claude: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#D97757" d="M17.3041 3.541h-3.6718l6.696 16.918H24Zm-10.6082 0L0 20.459h3.7442l1.3693-3.5527h7.0052l1.3693 3.5528h3.7442L10.5363 3.5409Zm-.3712 10.2232 2.2914-5.9456 2.2914 5.9456Z"/></svg>',
+  robot: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3.8" y="8" width="16.4" height="11.4" rx="3.2"/><path d="M12 8V4.6" stroke-linecap="round"/><circle cx="12" cy="3.3" r="1.3" fill="currentColor" stroke="none"/><circle cx="9.1" cy="13.3" r="1.35" fill="currentColor" stroke="none"/><circle cx="14.9" cy="13.3" r="1.35" fill="currentColor" stroke="none"/></svg>',
+  term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 6.8l4.7 5.2-4.7 5.2"/><path d="M12.4 17.4h7.1"/></svg>',
+};
+function renderCmdPresets() {
+  const box = $('ns-presets');
+  if (!box) return;
+  box.innerHTML = '';
+  const def = hostDefaultCmd($('ns-host').value);
+  for (const p of cmdPresets) {
+    if (!p || typeof p.cmd !== 'string' || !p.cmd.trim()) continue;
+    const cmd = p.cmd.trim();
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cmdpreset';
+    b.dataset.cmd = cmd;
+    if (CMD_ICONS[p.icon]) {
+      b.innerHTML = CMD_ICONS[p.icon]; // static markup from our own map only
+    } else if (p.icon) {
+      const s = document.createElement('span');
+      s.className = 'cp-emoji';
+      s.textContent = p.icon; // literal emoji/glyph from config
+      b.appendChild(s);
+    }
+    const t = document.createElement('span');
+    t.textContent = p.label || cmd;
+    b.appendChild(t);
+    b.title = cmd === def ? `${cmd} — this host's default` : cmd;
+    b.onclick = () => {
+      const inp = $('ns-cmd');
+      // tap again to go back to "blank = host default"
+      inp.value = inp.value.trim() === cmd ? '' : cmd;
+      syncCmdPresets();
+      inp.focus();
+    };
+    box.appendChild(b);
+  }
+  box.style.display = box.children.length ? '' : 'none';
+  syncCmdPresets();
+}
+// highlight the chip matching the command field, and mark the host's default one
+function syncCmdPresets() {
+  const box = $('ns-presets');
+  if (!box) return;
+  const cur = $('ns-cmd').value.trim();
+  const def = hostDefaultCmd($('ns-host').value);
+  for (const b of box.children) {
+    b.classList.toggle('on', !!cur && b.dataset.cmd === cur);
+    b.classList.toggle('def', b.dataset.cmd === def);
+  }
+}
+$('ns-cmd').addEventListener('input', syncCmdPresets);
+
 // ---------- new session modal ----------
 const modal = $('modal-bg');
 function populateHostSelect() {
@@ -1707,8 +1781,8 @@ function hostDefaultCmd(name) {
   const c = h && typeof h.cmd === 'string' && h.cmd.trim() ? h.cmd.trim() : defaultCmd;
   return c;
 }
-$('new-session').onclick = () => { $('ns-err').textContent = ''; $('ns-name').value = ''; $('ns-cwd').value = ''; $('ns-cmd').value = ''; $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); $('ns-ok').disabled = false; hideDirs(); modal.classList.add('open'); $('ns-name').focus(); };
-$('ns-host').addEventListener('change', () => { $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); });
+$('new-session').onclick = () => { $('ns-err').textContent = ''; $('ns-name').value = ''; $('ns-cwd').value = ''; $('ns-cmd').value = ''; $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); $('ns-ok').disabled = false; hideDirs(); renderCmdPresets(); modal.classList.add('open'); $('ns-name').focus(); };
+$('ns-host').addEventListener('change', () => { $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); renderCmdPresets(); });
 $('ns-cancel').onclick = () => closeNewModal();
 modal.addEventListener('click', (e) => { if (e.target === modal) closeNewModal(); });
 $('ns-ok').onclick = async () => {

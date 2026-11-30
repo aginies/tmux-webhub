@@ -42,6 +42,13 @@ GET /api/sessions
 ```
 
 Returns sessions for all hosts, including state (ok/slow/offline) and activity.
+Also carries the UI hints the **+New** modal needs:
+
+- `pi` — the server's default command (config `cmd` / `PI_CMD`)
+- `cmdPresets` — the quick-command chips: `[{ "label", "cmd", "icon" }]` from
+  config `cmdPresets`, or the built-in defaults (pi, pi-bolt, gemini, bash,
+  claude). `icon` names a built-in glyph or is a literal emoji
+- `pollMs`, `configError`, `net`, `polling`
 
 ### Create a session
 
@@ -60,7 +67,8 @@ Content-Type: application/json
 - `host` (required): Host name from config
 - `name` (required): Session name (alphanumeric, `.`, `_`, `-`, must start with letter/digit)
 - `cwd` (optional): Working directory (default: `~`)
-- `cmd` (optional): Command to run (default: per-host config or `pi`)
+- `cmd` (optional): Command to run — a preset's `cmd` or any custom command
+  (≤ 512 chars, no newlines); default: per-host config or `pi`
 
 Response: `{"ok": true, "host": "myhost", "name": "my-session"}`
 
@@ -226,6 +234,10 @@ Content-Type: application/json
 ```
 
 Requires CSRF token from `GET /api/config` response.
+
+Validated fields: `port`, `host`, `pollMs`, `tls`, `cert`, `key`, `hosts`,
+`cmdPresets` (array of ≤ 24 `{ label?, cmd, icon? }`, `cmd` non-empty, ≤ 512
+chars, no newlines), `twoFA`, `totp`.
 
 ## Directory Completion
 

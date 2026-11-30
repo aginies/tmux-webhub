@@ -179,7 +179,11 @@ model — TLS, cookies, CSRF, rate limiting — is in
 
 - **Web:** **"+New"** → pick host, tmux name, working directory (it
   autocompletes: click a subdirectory to descend, `.` for dot-dirs, empty = the
-  host's home). The command started is the host's `cmd` (default `pi`).
+  host's home). For the command, tap an icon chip — **pi · pi-bolt · gemini ·
+  bash · claude** — or type any command yourself; leaving it blank starts the
+  host's `cmd` (default `pi`). The chip list is `cmdPresets` in `config.json`
+  (label + command + icon, live-reloaded) — see
+  [docs/CONFIG.md](docs/CONFIG.md#quick-command-presets).
 - **Terminal (local):** `pitux new <name> [cwd]` starts a detached session and
   attaches, `pitux <name>` attaches to an existing one, `pitux ls` lists.
   Session names start with a letter/digit and contain only letters, digits,
