@@ -100,6 +100,55 @@ test('GET /api/sessions with cookie → 200 + hosts array', async () => {
   assert.equal(d.polling, false); // no hosts configured → first poll resolves instantly
 });
 
+test('GET /api/sessions: default cmdPresets chips for the +New modal', async () => {
+  const r = await fetch(base + '/api/sessions', { headers: { Cookie: cookie } });
+  assert.equal(r.status, 200);
+  const d = await r.json();
+  assert.ok(Array.isArray(d.cmdPresets), 'cmdPresets is an array');
+  assert.deepEqual(d.cmdPresets.map((p) => p.cmd), ['pi', 'pi-bolt', 'gemini', 'bash', 'claude']);
+  for (const p of d.cmdPresets) {
+    assert.ok(typeof p.label === 'string' && p.label, 'each preset has a label');
+    assert.ok(typeof p.icon === 'string' && p.icon, 'each preset has an icon');
+  }
+});
+
+test('PUT /api/config invalid cmdPresets → 400, file untouched', async () => {
+  const before = fs.readFileSync(cfgPath, 'utf8');
+  const csrf = await (await fetch(base + '/api/config', { headers: { Cookie: cookie } })).json().then((d) => d.csrf);
+  const r = await fetch(base + '/api/config', { method: 'PUT', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify({ cmdPresets: [{ label: 'nope' }], csrf }) });
+  assert.equal(r.status, 400);
+  assert.equal(fs.readFileSync(cfgPath, 'utf8'), before);
+});
+
+test('config cmdPresets override the defaults (isolated server)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pc-presets-'));
+  const cfg = path.join(dir, 'config.json');
+  const presets = [{ label: 'Codex', cmd: 'codex', icon: 'term' }, { cmd: 'vim' }, { label: 'Bad', cmd: 'x\ny' }];
+  fs.writeFileSync(cfg, JSON.stringify({ port: 0, host: '127.0.0.1', token: 'seed-token', tls: false, hosts: [], cmdPresets: presets }));
+  const port = await freePort();
+  const ch = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
+    env: { ...process.env, PC_CONFIG_FILE: cfg, PC_PORT: String(port), PC_TLS: 'false' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error('server did not start: ' + out)), 8000);
+      const onData = (d) => { out += d; if (out.includes('tmux-webhub on')) { clearTimeout(timer); resolve(); } };
+      ch.stdout.on('data', onData);
+      ch.stderr.on('data', onData);
+      ch.on('exit', (c) => { clearTimeout(timer); reject(new Error('server exited early (' + c + '): ' + out)); });
+    });
+    const ck = ((await fetch(`http://127.0.0.1:${port}/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'seed-token' }) })).headers.get('set-cookie') || '').split(';')[0];
+    const d = await (await fetch(`http://127.0.0.1:${port}/api/sessions`, { headers: { Cookie: ck } })).json();
+    // the newline entry is dropped, the label-less one derives its label from the command
+    assert.deepEqual(d.cmdPresets, [{ label: 'Codex', cmd: 'codex', icon: 'term' }, { label: 'vim', cmd: 'vim' }]);
+  } finally {
+    ch.kill('SIGTERM');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('GET /api/sessions with Authorization: Bearer → 200 (2FA off)', async () => {
   const r = await fetch(base + '/api/sessions', { headers: { Authorization: 'Bearer ' + token } });
   assert.equal(r.status, 200);

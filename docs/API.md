@@ -42,6 +42,13 @@ GET /api/sessions
 ```
 
 Returns sessions for all hosts, including state (ok/slow/offline) and activity.
+Also carries the UI hints the **+New** modal needs:
+
+- `pi` — the server's default command (config `cmd` / `PI_CMD`)
+- `cmdPresets` — the quick-command chips: `[{ "label", "cmd", "icon" }]` from
+  config `cmdPresets`, or the built-in defaults (pi, pi-bolt, gemini, bash,
+  claude). `icon` names a built-in glyph or is a literal emoji
+- `pollMs`, `configError`, `net`, `polling`
 
 ### Create a session
 
@@ -60,7 +67,8 @@ Content-Type: application/json
 - `host` (required): Host name from config
 - `name` (required): Session name (alphanumeric, `.`, `_`, `-`, must start with letter/digit)
 - `cwd` (optional): Working directory (default: `~`)
-- `cmd` (optional): Command to run (default: per-host config or `pi`)
+- `cmd` (optional): Command to run — a preset's `cmd` or any custom command
+  (≤ 512 chars, no newlines); default: per-host config or `pi`
 
 Response: `{"ok": true, "host": "myhost", "name": "my-session"}`
 
@@ -227,6 +235,36 @@ Content-Type: application/json
 
 Requires CSRF token from `GET /api/config` response.
 
+Validated fields: `port`, `host`, `pollMs`, `tls`, `cert`, `key`, `hosts`,
+`cmdPresets` (array of ≤ 24 `{ label?, cmd, icon? }`, `cmd` non-empty, ≤ 512
+chars, no newlines), `twoFA`, `totp`.
+
+## Two-Factor (2FA)
+
+### Get 2FA status
+
+```http
+GET /api/totp/status
+```
+
+Public (no auth) — the login page uses it to decide whether to ask for a
+code.
+
+Response: `{"mode": "required" | "optional" | null, "enrolled": true}`
+
+### Disable 2FA
+
+```http
+POST /api/totp/disable
+Content-Type: application/json
+
+{"code": "123456"}
+```
+
+The current TOTP code proves the phone is in hand.
+
+Response: `{"ok": true}`. Errors: `400` not enrolled, `401` wrong code.
+
 ## Directory Completion
 
 ```http
@@ -235,13 +273,49 @@ GET /api/dirs?host=myhost&path=/home/user
 
 Returns subdirectories of the given path for autocomplete.
 
+## Diagnostics
+
+### Debug info
+
+```http
+GET /api/debug
+```
+
+Server vitals for troubleshooting: version, node, pid, uptime, log level/file,
+live WS client count, heap usage, config parse errors, and per-host poll state
+(state, last poll time, last error, session count).
+
+### Network interfaces
+
+```http
+GET /api/net-interfaces
+```
+
+The server's non-loopback IPv4/IPv6 addresses, offered as suggestions in the
+⚙ bind-address field (the browser has no view of the server's interfaces, so
+the list is computed server-side and auth-gated — it leaks local IPs).
+
+Response: `{"addresses": ["192.168.1.10", …]}`
+
 ## Version
 
 ```http
 GET /api/version
 ```
 
-Response: `{"version": "0.2.2"}`
+Response: `{"version": "0.2.3"}`
+
+## Logout
+
+```http
+POST /api/logout
+```
+
+Ends this browser's session: deletes the server-side 2FA session record (if
+any) and clears the cookie. Raw-token clients are unaffected (the token stays
+valid).
+
+Response: `{"ok": true}`
 
 ## Error Responses
 

@@ -1,8 +1,8 @@
 # How it works — tmux-webhub
 
-Scope: `server.js` (the daemon), `public/index.html` / `public/login.html`
-(the client). This is the "under the hood" detail; the feature overview is in
-the top-level [README.md](../README.md).
+Scope: `server.js` (the daemon) and the browser client under `public/`
+(`index.html`, `app.js`, `town.js`, `vendor/`). This is the "under the hood"
+detail; the feature overview is in the top-level [README.md](../README.md).
 
 ## The pieces
 
@@ -105,6 +105,113 @@ fallback.
 `config.json` is stat-gated: the daemon re-parses only when the file's mtime
 (nanosecond-precision) changes, so per-request cost is ~0 and edits are live
 (picked up on the next poll). Writes are atomic (temp file + rename, `0600`).
-Host-list changes invalidate the poll cache; server settings (`port`, `token`,
-`tls`, `cert`, `key`, `pollMs`, `netDisplay`, `twoFA`) are read at startup and
-need a restart. See [CONFIG.md](CONFIG.md).
+Host-list changes invalidate the poll cache; the `token` is hot-reloaded the
+same way (a change takes effect on the next request). The remaining server
+settings (`port`, `tls`, `cert`, `key`, `pollMs`, `netDisplay`, `twoFA`) are
+read at startup and need a restart. See [CONFIG.md](CONFIG.md).
+
+## Client architecture
+
+Plain browser scripts, no build step (see [The pieces](#the-pieces)):
+
+| File | Role |
+|---|---|
+| `public/index.html` | The whole UI in one file: markup, CSS (custom-property themes), login gate |
+| `public/app.js` | Application logic: poll loop, tabs, terminals, views, modals, key palette |
+| `public/town.js` | The **Space** view (internally still named "town" — see below) |
+| `public/vendor/town-art.js` | herdr-world's town art (MIT) — defines `window.HerdrTownArt` |
+| `public/vendor/space-art.js` | Space theme: selectively overrides `HerdrTownArt` + crew mode (`window.WhCrew`) |
+| `public/vendor/xterm/` | xterm.js + addons (fit, web-links, search) |
+| `public/login.html` / `login.js` | Standalone login page (token / 2FA) |
+
+**Naming: "town" is the internal name of the "Space" view.** The Space view —
+the default main page, switched with the **List**/**Space** toggle — is
+implemented in `town.js` as `class TownView`, because it renders herdr-world's
+*town*: one building per host, one room per host, one desk per session. All
+the code-side names use `town` (CSS `body.view-town`, `#town-view-toggle`,
+`pc.view === 'town'`, the `townView` variable); the user-facing label is
+"Space". In Space view the terminal lives in a floating, draggable/resizable
+window over the town canvas.
+
+### app.js
+
+- **Poll loop & session state.** `refresh()` GETs `/api/sessions` every
+  `pollMs` (in-flight deduped) and diffs the result against the previous
+  snapshot. The diff drives everything: the chip list, `townView.update()`,
+  the needs-you badge, and toasts for new/gone sessions.
+- **Tab model.** `tabs` is an array of tab objects `{ key: 'host:name', host,
+  name, term, ws, … }`, indexed by `activeTab`. Tabs are a progressive
+  enhancement (off by default, `pc.tabs` in localStorage): each tab owns its
+  own xterm instance and WS connection; switching swaps the terminal's DOM
+  node, and closing a tab kills only the pty bridge (the tmux session
+  survives).
+- **needs-you.** `needsYou` is a `Set` of `'host:name'` keys derived in
+  `refresh()`: a session that was active in the previous poll and is no longer
+  active (output stopped → probably waiting for input) is added; it is removed
+  when the session resumes, when the user looks at it (attach), or when it
+  disappears from the poll. The header badge toggles a list filter; from Space
+  view it switches to List with the filter on.
+- **bootReveal.** After creating a session from the +New modal, the terminal
+  window stays hidden until the new session appears in a poll *and* the
+  terminal has rendered content; an 8 s timeout reveals it anyway, so a slow
+  tmux start never flashes an empty terminal.
+- **Split view.** A second xterm instance (`splitTerm` + its own fit addon)
+  attaches to another session side by side with the main one (`attachSplit()`);
+  each pane has its own WS/pty bridge and closes independently.
+- **Key palette (⌨).** A floating, draggable/resizable panel (geometry in
+  localStorage) that sends keys via `tmux send-keys` server-side — for keys
+  the on-screen keyboard can't produce. Two pages (special keys / full
+  QWERTY); a modifier held for 2 s locks, so combos (C-c, M-x, S-a) can be
+  tapped.
+- **Themes.** `index.html` carries the CSS custom properties per theme; the
+  per-theme xterm palettes live in `app.js` (single source of truth for both
+  the main and split terminals). Space view forces the dark terminal skin.
+
+### town.js — the Space view
+
+`class TownView` owns the canvas and a `requestAnimationFrame` loop.
+
+- **Build & bake.** `update(hosts, activeKey)` rebuilds the scene when the
+  host spec changes: `buildTown()` lays out one building per host (via
+  `TA.layoutTown`), and the static layers (ground, landscape, interiors,
+  facades, roofs) are baked once to offscreen canvases — with a 16 Mpx memory
+  budget per layer, so HiDPI 2× bakes fall back to 1× when it is exceeded. The
+  per-frame dynamic layer draws seated agents, desks, monitors and glows under
+  a light glass roof, so people at the desks stay visible at every zoom.
+- **Camera.** `cam {x, y, z}` with wheel/pinch zoom (0.35–8×) and drag pan;
+  clicking a building or desk sets a `target` the camera eases toward.
+- **Animation state.**
+  - *Naps*: idle agents leave their desk for the sofa — a per-agent state
+    machine (`to-front → checking → to-activity → activity → to-desk`) with
+    A* walks (`TA.TownNavigation`). During `activity` they nap, scratch, or
+    get up to mischief (a per-agent antic schedule; pairs occasionally square
+    off for a cartoon brawl).
+  - *Bus*: a shuttle runs the road loop (`setupBus()`/`updateBus()`); agents
+    whose activity is the bus board at the nearest stop and ride (hidden while
+    aboard).
+  - *Repair crew*: a two-person crew cycles between the ships in the post yard
+    (`waiting-arrival → repairing → returning → waiting-departure`), welding
+    hulls on a timed cycle.
+  - *Guards*: one station security guard per office entrance (drawn by the
+    space-art `townCharacter` override); the visors blink on each successful
+    poll.
+- **Host visibility.** The ORBITAL SESSIONS eye toggle hides hosts from the
+  map only — polling, sessions and the manifest are untouched. Persisted in
+  `pc.hiddenHosts`.
+- **Network panel.** `setNetData()` feeds the Space-view network readout from
+  the poll (same data as the header readout).
+
+### space-art.js — the Space theme
+
+`vendor/town-art.js` (herdr-world, MIT) defines `window.HerdrTownArt`: the
+layout, sprites and paint functions for the town. `space-art.js` loads after
+it and reassigns `window.HerdrTownArt = Object.assign({}, original, { … })` —
+a *selective* override that swaps the town's look for a sci-fi space station
+(tactical consoles, command chairs, starfield ground, station interiors,
+stormtrooper guards) while keeping herdr-world's layout and navigation code.
+It also defines **crew mode** (`window.WhCrew`, ⚙ → Crew): `'minions'`
+(default), `'evil'` or `'astronauts'` — read live by the `townCharacter`
+override on every frame (its cache is keyed by the mode), so switching applies
+without a scene rebuild. `town.js` only ever talks to `window.HerdrTownArt`,
+so it doesn't know which art is in effect; if the art bundle is missing,
+`town.js` bails out early and the app falls back to List view only.

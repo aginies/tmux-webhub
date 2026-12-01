@@ -179,7 +179,11 @@ model — TLS, cookies, CSRF, rate limiting — is in
 
 - **Web:** **"+New"** → pick host, tmux name, working directory (it
   autocompletes: click a subdirectory to descend, `.` for dot-dirs, empty = the
-  host's home). The command started is the host's `cmd` (default `pi`).
+  host's home). For the command, tap an icon chip — **pi · pi-bolt · gemini ·
+  bash · claude** — or type any command yourself; leaving it blank starts the
+  host's `cmd` (default `pi`). The chip list is `cmdPresets` in `config.json`
+  (label + command + icon, live-reloaded) — see
+  [docs/CONFIG.md](docs/CONFIG.md#quick-command-presets).
 - **Terminal (local):** `pitux new <name> [cwd]` starts a detached session and
   attaches, `pitux <name>` attaches to an existing one, `pitux ls` lists.
   Session names start with a letter/digit and contain only letters, digits,
@@ -331,9 +335,9 @@ atomic and JSON-validated, so a broken file can never be saved.
   POW! and all). Astronauts just rest.
 - **Log out** — ends this browser's session (with 2FA: deleted server-side).
 
-The host list and per-host `cmd` apply immediately; server settings (`port`,
-`token`, `tls`, `cert`, `key`, `pollMs`, `netDisplay`, `twoFA`, `logLevel`,
-`logFile`) need a restart.
+The host list, per-host `cmd` and the `token` apply immediately (the token is
+hot-reloaded); server settings (`port`, `tls`, `cert`, `key`, `pollMs`,
+`netDisplay`, `twoFA`, `logLevel`, `logFile`) need a restart.
 
 ## Environment variables
 
@@ -346,7 +350,7 @@ Override the config file for deployment-time settings:
 | `PC_TOKEN` | access token (empty = auth disabled, dev mode) |
 | `PC_TLS` | only the literal value `false` disables TLS (anything else = https) |
 | `PC_LOG_LEVEL` | log level: `debug`, `info` (default), `warn`, `error` |
-| `PI_CMD` | command started in new sessions (default `pi`) |
+| `PI_CMD` | legacy alias of the config `cmd` — command started in new sessions (default `pi`); the config `cmd` takes precedence; the same value is exposed as the `pi` field in `/api/sessions` |
 | `PC_CONFIG_FILE` | config file path (default `./config.json`) |
 
 ## Technical detail

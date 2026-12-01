@@ -14,6 +14,10 @@ JSON-validated, so a broken file can never be saved.
   "cert": ".certs/cert.pem",
   "key": ".certs/key.pem",
   "cmd": "pi",
+  "cmdPresets": [
+    { "label": "Gemini", "cmd": "gemini", "icon": "gemini" },
+    { "label": "Pi-Bolt", "cmd": "pi-bolt", "icon": "bolt" }
+  ],
   "pollMs": 5000,
   "netDisplay": true,
   "twoFA": "required",
@@ -35,6 +39,7 @@ JSON-validated, so a broken file can never be saved.
 | `tls` | boolean | `true` | **restart** |
 | `cert` / `key` | path | `.certs/cert.pem` / `.certs/key.pem` | **restart** |
 | `cmd` | string | `pi` (or `PI_CMD`) | immediate (per-host default command) |
+| `cmdPresets` | array | pi · pi-bolt · gemini · bash · claude | live (the **+New** modal's icon chips) |
 | `pollMs` | ms | `5000` (clamped 1000–60000) | **restart** |
 | `netDisplay` | boolean | `true` | **restart** — header bandwidth readout, the Space-view network console (drawn on the map right of the Town Hall, in the manifest's style) and the `net` field in `/api/sessions` |
 | `twoFA` | `"required"` \| `"optional"` | off | **restart** |
@@ -44,12 +49,21 @@ JSON-validated, so a broken file can never be saved.
   takes effect without a restart); `PC_TOKEN` env always wins and is **not**
   hot-reloaded (deployment-time setting). The live token is never sent to the
   browser: `GET /api/config` redacts it, and a PUT that leaves it redacted
-  restores the on-disk value. Changing it logs out all clients.
+  restores the on-disk value. Changing it invalidates raw-token logins at once;
+  2FA session cookies stay valid.
+- `cmd` — command started in new sessions (default `pi`). One setting, three
+  names: the config `cmd`, the env `PI_CMD` (legacy alias), and the `pi` field
+  in `/api/sessions` (legacy name from when only pi was started) — they are
+  the same value.
 - `twoFA` — `"required"` forces enrollment at login while no secret is set;
   `"optional"` only asks for the code once one is enrolled. Absent = 2FA off.
 - `totp` — the enrolled base32 TOTP secret. Filled in automatically by the
   login-page enrollment (QR + confirm code) or by the ⚙ editor. An invalid value
   is ignored (treated as not enrolled, so you're never locked out).
+
+- `cmdPresets` — the quick-command chips shown above the command field in the
+  **+New** modal (see [Quick-command presets](#quick-command-presets)). Absent →
+  the built-in list; `[]` → no chips (the free-text field only).
 
 ## Hosts
 
@@ -82,7 +96,7 @@ Each host is `{ "name": …, "ssh"?: …, "cmd"?: …, "enabled"?: false }`.
 | `PC_HOST` | bind address |
 | `PC_TOKEN` | access token (empty = auth disabled, dev mode) |
 | `PC_TLS` | only the literal value `false` disables TLS (anything else = https) |
-| `PI_CMD` | command started in new sessions (default `pi`); a top-level config `cmd` takes precedence |
+| `PI_CMD` | legacy alias of the top-level config `cmd` — command started in new sessions (default `pi`); the config `cmd` takes precedence. The same value is exposed as the `pi` field in `/api/sessions` (legacy name) |
 | `PC_CONFIG_FILE` | config file path (default `./config.json`) |
 
 ## Running & daemonizing
@@ -129,8 +143,10 @@ then `npm uninstall -g tmux-webhub` and `rm -rf ~/.tmux-webhub`.
 
 ## Creating sessions
 
-- Web: **"+New"** → pick host, tmux name, working directory, command. The
-  command started is the host's `cmd` (default `pi`). The directory field
+- Web: **"+New"** → pick host, tmux name, working directory, command. Tap one of
+  the icon chips (pi · pi-bolt · gemini · bash · claude) to fill the command, or
+  type any command yourself; leaving it blank uses the host's `cmd` (default
+  `pi`). The directory field
   autocompletes: subdirectories of the current path on the chosen host (local or
   over ssh) appear as you type — click one to descend a level, type `.` to
   include dot-dirs, empty field = the host's home.
@@ -142,11 +158,37 @@ then `npm uninstall -g tmux-webhub` and `rm -rf ~/.tmux-webhub`.
 Session names must start with a letter/digit and contain only letters, digits,
 `.` `_` `-` (tmux target safety).
 
+## Quick-command presets
+
+`cmdPresets` is a list of `{ "label", "cmd", "icon" }` — the chips rendered above
+the command field in the **+New** modal (List and Space view share it). `label`
+defaults to the first word of `cmd`; `icon` is either a built-in name
+(`pi`, `bolt`, `gemini`, `bash`, `claude`, `opencode`, `aider`, `copilot`,
+`codex`, `robot`, `term`) or any literal emoji/glyph
+(`"icon": "🤖"`). At most 24 entries, `cmd` ≤ 512 chars and without newlines —
+anything else is dropped, so a broken preset can never reach the shell.
+
+```json
+{
+  "cmdPresets": [
+    { "label": "Codex", "cmd": "codex", "icon": "term" },
+    { "label": "Editor", "cmd": "vim", "icon": "📝" },
+    { "label": "Shell", "cmd": "bash" }
+  ]
+}
+```
+
+The chip matching the selected host's default command is marked with a `•`, and
+tapping a selected chip again clears the field (back to "blank = host default").
+The list is read from `config.json` on the fly (same stat gate as the hosts), so
+editing it needs no restart.
+
 ## The ⚙ config editor
 
 Edits `config.json` through a friendly form. `hosts` / per-host `cmd` apply
-immediately; `port`, `token`, `tls`, `cert`, `key`, `pollMs`, `netDisplay`,
-`twoFA` need a server restart (changing the token logs out all clients). The
+immediately, and the `token` is hot-reloaded (changing it invalidates raw-token
+logins at once; 2FA session cookies stay valid). `port`, `tls`, `cert`, `key`,
+`pollMs`, `netDisplay`, `twoFA` need a server restart. The
 write is atomic and JSON-validated — a broken file can never be saved. The same
 modal has a **two-factor** panel (shows the 2FA state, disables it with a
 6-digit code) and a **Log out** button (ends this browser's session — with 2FA

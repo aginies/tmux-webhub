@@ -67,15 +67,30 @@ token out of stranger hands, and assume a local-network attacker.**
   forged write can't carry a valid value. This complements — doesn't replace —
   the `SameSite=Lax` cookie and the `application/json` Content-Type gate.
 
+## XSS / UI injection
+
+- The `Content-Security-Policy` header restricts `script-src` to `'self'` (no
+  inline scripts, no `eval`), so even if attacker-controlled text reached the
+  DOM it could not execute script from an injected tag.
+- Server data (session names, cwds, previews) is rendered with `textContent` or
+  drawn on canvas — never via `innerHTML` — with one exception: the Space-view
+  hover tooltip builds static markup with `innerHTML` and interpolates the
+  session's cwd, which is escaped first (`escHtml` in `public/town.js`). The
+  cwd is user-controllable (any directory name can be `cd`-ed into), so it must
+  not reach `innerHTML` raw.
+- The send-keys palette is a server-side whitelist (`keyToArgv`): the client
+  only names a key, the server decides the exact `tmux` argv.
+
 ## Blast radius
 
 - The daemon binds to `0.0.0.0` by default so other LAN machines can reach it —
   the token is the gate. Anyone with the token can read/write every session (and
   the daemon uses the SSH keys of the user running it for remote hosts), so treat
   the token like a password: keep it out of version control (`.gitignore` already
-  excludes `config.json`), rotate it by editing `config.json` (⚙ in the UI) and
-  restarting the server (server settings are read at startup; the host list is
-  live-reloaded). Old cookies die with the restart.
+  excludes `config.json`). Rotate it by editing `config.json` (⚙ in the UI) — the
+  token is hot-reloaded, so rotation takes effect immediately: raw-token cookies
+  and `Bearer` tokens stop working at once, while 2FA session cookies (random
+  ids) stay valid until they expire or are logged out.
 - For stricter setups: set `host` to `127.0.0.1` and browse through an SSH tunnel
   instead of exposing the port:
   ```sh

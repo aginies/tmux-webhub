@@ -106,6 +106,53 @@ const KEY = path.resolve(__dirname, CONFIG.key || '.certs/key.pem');
 const COOKIE_SECURE = TLS ? 'Secure' : '';
 // default command for new sessions: config "cmd" (editable in the ⚙ UI) → PI_CMD env → pi
 const PI_CMD = (typeof CONFIG.cmd === 'string' && CONFIG.cmd) || process.env.PI_CMD || 'pi';
+// Quick-command presets: the icon chips in the +New modal that fill the command
+// field (the free-text field stays, so any command still works). config
+// "cmdPresets" replaces the built-in list; each entry is { label, cmd, icon }
+// where icon is a name the client knows (pi/bolt/gemini/bash/claude/robot/term)
+// or a literal emoji. Hot-reloaded with the same stat gate as token()/loadHosts().
+const DEFAULT_CMD_PRESETS = [
+  { label: 'Pi', cmd: 'pi', icon: 'pi' },
+  { label: 'Pi-Bolt', cmd: 'pi-bolt', icon: 'bolt' },
+  { label: 'Gemini', cmd: 'gemini', icon: 'gemini' },
+  { label: 'Bash', cmd: 'bash', icon: 'bash' },
+  { label: 'Claude', cmd: 'claude', icon: 'claude' },
+];
+const MAX_PRESETS = 24;
+// Drop unusable entries instead of failing the whole config read: a preset is
+// only a UI shortcut, and an empty/invalid one must never reach `sh -c`.
+function normalizeCmdPresets(list) {
+  if (!Array.isArray(list)) return null;
+  const out = [];
+  for (const p of list) {
+    if (out.length >= MAX_PRESETS) break;
+    if (!p || typeof p !== 'object' || Array.isArray(p)) continue;
+    const cmd = typeof p.cmd === 'string' ? p.cmd.trim() : '';
+    if (!cmd || cmd.length > 512 || /[\r\n]/.test(cmd)) continue;
+    const label = (typeof p.label === 'string' && p.label.trim())
+      ? p.label.trim().slice(0, 32)
+      : cmd.split(/\s+/)[0].slice(0, 32);
+    const icon = (typeof p.icon === 'string' && p.icon.trim()) ? p.icon.trim().slice(0, 32) : '';
+    out.push(icon ? { label, cmd, icon } : { label, cmd });
+  }
+  return out;
+}
+let presetsCache = { mtimeNs: null, value: DEFAULT_CMD_PRESETS, statAt: 0 };
+function cmdPresets() {
+  const now = Date.now();
+  if (now - presetsCache.statAt < CFG_STAT_GATE_MS) return presetsCache.value;
+  presetsCache.statAt = now;
+  try {
+    const mtimeNs = fs.statSync(CONFIG_FILE, { bigint: true }).mtimeNs;
+    if (presetsCache.mtimeNs !== mtimeNs) {
+      const c = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+      const list = normalizeCmdPresets(c.cmdPresets);
+      // an empty array is a valid "no chips" request; anything unusable keeps the defaults
+      presetsCache = { mtimeNs, value: (list && list.length) ? list : (Array.isArray(c.cmdPresets) ? [] : DEFAULT_CMD_PRESETS), statAt: now };
+    }
+  } catch { /* unreadable → keep the last good list */ }
+  return presetsCache.value;
+}
 const PUBLIC_DIR = path.join(__dirname, 'public');
 // tunables (named so the two ends of a value can't drift)
 const SLOW_MS = 2000;              // a host slower than this to answer is "slow"
@@ -170,8 +217,10 @@ const log = {
       try {
         const obj = { ts: new Date().toISOString(), level, scope, msg };
         for (const [k, v] of entries) obj[k] = v;
-        fs.writeSync(logFileFd, JSON.stringify(obj) + '\n');
-        if (fs.fstatSync(logFileFd).size >= LOG_FILE_MAX) logFileRotate();
+        const line = JSON.stringify(obj) + '\n';
+        fs.writeSync(logFileFd, line);
+        logFileSize += Buffer.byteLength(line);
+        if (logFileSize >= LOG_FILE_MAX) logFileRotate();
       } catch { /* the file sink is best-effort and must never take the server down */ }
     }
   },
@@ -186,6 +235,7 @@ const log = {
 const LOG_FILE_MAX = 5 * 1024 * 1024;
 let logFile = null;
 let logFileFd = null;
+let logFileSize = 0; // in-memory size: avoids an fstatSync syscall per log line
 function logFileRotate() {
   try {
     fs.closeSync(logFileFd);
@@ -194,6 +244,7 @@ function logFileRotate() {
       if (fs.existsSync(from)) fs.renameSync(from, `${logFile}.${i + 1}`);
     }
     logFileFd = fs.openSync(logFile, 'a');
+    logFileSize = fs.fstatSync(logFileFd).size;
   } catch { logFileFd = null; }
 }
 function logFileInit() {
@@ -203,6 +254,7 @@ function logFileInit() {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     logFile = p;
     logFileFd = fs.openSync(p, 'a');
+    logFileSize = fs.fstatSync(logFileFd).size;
     log.info('log', `file logging → ${p} (rotates at 5 MB × 3)`);
   } catch (e) {
     console.error(`tmux-webhub: cannot open logFile ${p} (${e.message}) — file logging off`);
@@ -302,7 +354,7 @@ function hostByName(name) {
   return (hostByNameMap && hostByNameMap.get(name)) || null;
 }
 // called after we write the config ourselves: don't wait out the stat gate
-function configTouched() { cfgStatAt = 0; tokenCache.statAt = 0; }
+function configTouched() { cfgStatAt = 0; tokenCache.statAt = 0; presetsCache.statAt = 0; totpCache.statAt = 0; }
 
 // run a command on a host (locally, or through ssh); non-interactive, so -T is fine.
 // Remote: args are shell-quoted into ONE command string, because ssh joins argv with
@@ -778,8 +830,15 @@ function genTotpSecret() {
 // The enrolled secret lives in config.json ("totp") and is LIVE (enroll/disable
 // write it without a restart): stat-gated like the host list, so per-request cost
 // is zero until the file's mtime changes.
-let totpCache = { mtimeNs: null, secret: null };
+let totpCache = { mtimeNs: null, secret: null, statAt: 0 };
 function totpSecret() {
+  const now = Date.now();
+  // time-gate the statSync like token()/loadHosts (totpSecret() runs on every request
+  // in 2FA mode): a null secret is NEVER gated — a secret added by a direct file edit
+  // must be noticed at once (raw-token auth has to stop immediately), mirroring
+  // token()'s "empty value is never gated" rule.
+  if (totpCache.secret !== null && now - totpCache.statAt < CFG_STAT_GATE_MS) return totpCache.secret;
+  totpCache.statAt = now;
   try {
     const mtimeNs = fs.statSync(CONFIG_FILE, { bigint: true }).mtimeNs;
     if (totpCache.mtimeNs !== mtimeNs) {
@@ -788,7 +847,7 @@ function totpSecret() {
       // the user out — with twoFA:"required" the login page will offer enrollment)
       let secret = null;
       if (typeof c.totp === 'string' && c.totp.length >= 16 && c.totp.length <= 64 && b32decode(c.totp)) secret = c.totp;
-      totpCache = { mtimeNs, secret };
+      totpCache = { mtimeNs, secret, statAt: now };
     }
   } catch { /* unreadable → keep the last good value */ }
   return totpCache.secret;
@@ -798,7 +857,7 @@ function setTotpSecretInConfig(secret) {
   if (secret) cfg.totp = secret; else delete cfg.totp;
   const werr = writeConfigAtomic(cfg);
   if (werr) return werr;
-  totpCache.mtimeNs = null; // our own write: don't wait out the stat gate
+  totpCache.mtimeNs = null; totpCache.statAt = 0; // our own write: don't wait out the stat gate
   return null;
 }
 // ---------- 2FA sessions: random cookie → in-memory map (30 days) ----------
@@ -1078,7 +1137,7 @@ async function handleApiSessions(req, res, url, send) {
     // polling: true ONLY when this response is a placeholder (the cache was empty when
     // the request started and the first poll is still running). A background refresh
     // overlapping a normal request must NOT set it — the data served is the real cache.
-    return send(200, { hosts: snap.hosts.map(({ at, ...h }) => h), pi: PI_CMD, pollMs: POLL_MS, configError: snap.configError, net: NET_DISPLAY ? netRate() : undefined, polling: !hostsCacheAtRequest && hostsInflight !== null });
+    return send(200, { hosts: snap.hosts.map(({ at, ...h }) => h), pi: PI_CMD, cmdPresets: cmdPresets(), pollMs: POLL_MS, configError: snap.configError, net: NET_DISPLAY ? netRate() : undefined, polling: !hostsCacheAtRequest && hostsInflight !== null });
   }
   if (req.method === 'POST') {
     const body = await readBody(req);
@@ -1133,7 +1192,8 @@ async function handleApiRename(req, res, send) {
 
 // ---------- config editing: GET redacted file, PUT validated JSON (atomic write) ----------
 // Hosts/cmd edits hot-reload (loadHosts checks mtime) and invalidate the poll cache so the
-// next GET /api/sessions sees them. port/token/tls/cert/key are read at startup → restart.
+// next GET /api/sessions sees them. port/tls/cert/key are read at startup → restart
+// (the token is hot-reloaded too — see token()).
 // The live token is never sent to the browser: GET redacts it to REDACTED, and a PUT that
 // leaves it redacted restores the on-disk value (so editing other fields doesn't wipe it).
 const REDACTED = '__REDACTED__';
@@ -1171,10 +1231,11 @@ async function handleApiConfig(req, res, send) {
         return send(400, { error: 'host contains invalid characters' });
       }
     }
-    // Validate pollMs
+    // Validate pollMs — same bounds as the startup clamp (1000–60000), so a saved
+    // value can never be silently clamped on the next start
     if (parsed.pollMs !== undefined) {
-      if (!Number.isInteger(parsed.pollMs) || parsed.pollMs < 250) {
-        return send(400, { error: 'pollMs must be an integer >= 250' });
+      if (!Number.isInteger(parsed.pollMs) || parsed.pollMs < 1000 || parsed.pollMs > 60000) {
+        return send(400, { error: 'pollMs must be an integer between 1000 and 60000' });
       }
     }
     // Validate tls
@@ -1209,6 +1270,20 @@ async function handleApiConfig(req, res, send) {
         if (h.cmd !== undefined && (typeof h.cmd !== 'string' || !h.cmd.trim())) {
           return send(400, { error: 'host cmd must be a non-empty string' });
         }
+      }
+    }
+    // Validate cmdPresets (the +New modal's icon chips): same shape the reader accepts
+    if (parsed.cmdPresets !== undefined) {
+      if (!Array.isArray(parsed.cmdPresets) || parsed.cmdPresets.length > MAX_PRESETS) {
+        return send(400, { error: `cmdPresets must be an array of at most ${MAX_PRESETS} entries` });
+      }
+      for (const p of parsed.cmdPresets) {
+        if (!p || typeof p !== 'object' || Array.isArray(p)) return send(400, { error: 'each cmdPresets entry must be an object' });
+        if (typeof p.cmd !== 'string' || !p.cmd.trim()) return send(400, { error: 'each cmdPresets entry needs a non-empty cmd' });
+        if (p.cmd.length > 512) return send(400, { error: 'cmdPresets cmd too long (max 512)' });
+        if (/[\r\n]/.test(p.cmd)) return send(400, { error: 'cmdPresets cmd: no newlines' });
+        if (p.label !== undefined && typeof p.label !== 'string') return send(400, { error: 'cmdPresets label must be a string' });
+        if (p.icon !== undefined && typeof p.icon !== 'string') return send(400, { error: 'cmdPresets icon must be a string' });
       }
     }
     if (parsed.twoFA !== undefined && parsed.twoFA !== 'required' && parsed.twoFA !== 'optional')
@@ -1762,13 +1837,13 @@ function cleanupWsRateMap() {
     }
   }
 }
-setInterval(cleanupWsRateMap, 60000);
+setInterval(cleanupWsRateMap, 60000).unref();
 
 function isWsRateLimited(ip) {
   const now = Date.now();
   let data = wsConnectionsByIp.get(ip);
   if (!data) {
-    data = { count: 0, timestamps: [] };
+    data = { timestamps: [] };
     wsConnectionsByIp.set(ip, data);
   }
   // Remove old timestamps
@@ -1777,7 +1852,6 @@ function isWsRateLimited(ip) {
     return true;
   }
   data.timestamps.push(now);
-  data.count++;
   return false;
 }
 
