@@ -45,6 +45,10 @@ const $ = (id) => document.getElementById(id);
 const keyOf = (host, name) => host + ':' + name; // neither may contain ':' (server-enforced)
 const allSessions = () => hosts.flatMap((h) => h.sessions.map((s) => ({ ...s, host: h.name })));
 const findSession = (key) => allSessions().find((x) => keyOf(x.host, x.name) === key);
+// session-name rule — also implemented in server.js (NAME_RE) and pitux
+// (valid_name); keep the three in sync.
+const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const NAME_ERR = 'name: start with letter/digit, then letters, digits, . _ -';
 
 // fetch a JSON API endpoint → { ok, d, status }; d is {} if the body isn't JSON
 const api = async (url, opts) => {
@@ -1156,8 +1160,7 @@ async function doRename() {
   if (!s) return;
   const name = $('rn-name').value.trim();
   if (!name || name === s.name) return;
-  // mirrors NAME_RE in server.js — keep in sync
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) { $('rn-err').textContent = 'name: start with letter/digit, then letters, digits, . _ -'; return; }
+  if (!NAME_RE.test(name)) { $('rn-err').textContent = NAME_ERR; return; }
   $('rn-err').textContent = 'renaming…';
   const wasActive = !!(active && active.key === rnKey);
   const { ok, d } = await api('/api/sessions/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: s.host, from: s.name, to: name }) });
@@ -1798,9 +1801,8 @@ $('ns-ok').onclick = async () => {
   const cwd = $('ns-cwd').value.trim() || undefined;
   const cmd = $('ns-cmd').value.trim() || undefined;
   if (!host) { $('ns-err').textContent = 'no reachable host'; return; }
-  // mirrors NAME_RE in server.js (and valid_name in pitux) — keep in sync
   if (!name) { $('ns-err').textContent = 'name: required (start with letter/digit, then letters, digits, . _ -)'; return; }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) { $('ns-err').textContent = 'name: start with letter/digit, then letters, digits, . _ -'; return; }
+  if (!NAME_RE.test(name)) { $('ns-err').textContent = NAME_ERR; return; }
   const ok = $('ns-ok');
   ok.disabled = true; // guard against double-submit while the POST is in flight
   $('ns-err').textContent = 'creating…';

@@ -14,13 +14,13 @@
   @font-face { font-family: "JetBrains Mono"; font-weight: 700; font-display: swap; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); }
   /* town theme (default) — herdr-world palette */
   :root {
-    --bg: #080b12; --panel: #101521; --panel-2: #151b29; --panel-3: #1b2232;
-    --border: rgba(167,181,218,.22); --line: rgba(167,181,218,.14);
+    --bg: #080b12; --panel: #101521; --panel-2: #151b29;
+    --border: rgba(167,181,218,.22);
     --text: #f5f7ff; --dim: #858faa;
     --accent: #7aa2f7; --accent-bright: #a9c2ff;
     --accent-soft: rgba(122,162,247,.16); --accent-hover: rgba(122,162,247,.3);
     --chip: #151b29; --chip-hover: #1b2232;
-    --green: #54d17a; --red: #ff6b6b; --amber: #f0c453; --purple: #a78bfa;
+    --green: #54d17a; --red: #ff6b6b; --amber: #f0c453;
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     --font-pixel: "Silkscreen", var(--font-mono);
   }
@@ -29,7 +29,7 @@
     --bg: #14161a; --panel: #1b1e24; --border: #2a2e37; --text: #d7dae0;
     --dim: #8b909c; --accent: #4f8cff; --chip: #232733; --chip-hover: #2c3140;
     --green: #3fb950; --red: #f85149; --amber: #d29922;
-    --panel-2: #232733; --panel-3: #2c3140; --line: #2a2e37;
+    --panel-2: #232733;
     --accent-bright: #79b8ff; --accent-soft: rgba(79,140,255,.16); --accent-hover: rgba(79,140,255,.3);
     --font-mono: ui-sans-serif, system-ui, sans-serif; /* classic keeps the old look */
     --font-pixel: var(--font-mono);
@@ -39,7 +39,7 @@
     --bg: #f6f8fa; --panel: #ffffff; --border: #d0d7de; --text: #1f2328;
     --dim: #656d76; --accent: #0969da; --chip: #eef1f4; --chip-hover: #e4e8ec;
     --green: #1a7f37; --red: #cf222e; --amber: #9a6700;
-    --panel-2: #eef1f4; --panel-3: #e4e8ec; --line: #d0d7de;
+    --panel-2: #eef1f4;
     --accent-bright: #0969da; --accent-soft: rgba(9,105,218,.1); --accent-hover: rgba(9,105,218,.2);
   }
   /* high-contrast theme */
@@ -47,7 +47,7 @@
     --bg: #000000; --panel: #0a0a0a; --border: #ffffff; --text: #ffffff;
     --dim: #cccccc; --accent: #00ffff; --chip: #1a1a1a; --chip-hover: #333333;
     --green: #00ff00; --red: #ff0000; --amber: #ffff00;
-    --panel-2: #1a1a1a; --panel-3: #333333; --line: #ffffff;
+    --panel-2: #1a1a1a;
     --accent-bright: #00ffff; --accent-soft: rgba(0,255,255,.15); --accent-hover: rgba(0,255,255,.3);
   }
   * { box-sizing: border-box; }
@@ -266,8 +266,8 @@
     border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
     box-shadow: 0 22px 80px rgba(0,0,0,.5);
     /* the window always wears the Town skin, even under light/contrast skins */
-    --bg: #080b12; --panel: #101521; --panel-2: #151b29; --panel-3: #1b2232;
-    --border: rgba(167,181,218,.22); --line: rgba(167,181,218,.14);
+    --bg: #080b12; --panel: #101521; --panel-2: #151b29;
+    --border: rgba(167,181,218,.22);
     --text: #f5f7ff; --dim: #858faa;
     --accent: #7aa2f7; --accent-bright: #a9c2ff;
     --accent-soft: rgba(122,162,247,.16); --accent-hover: rgba(122,162,247,.3);

@@ -93,7 +93,6 @@
       this.repairCrew = {
         state: 'waiting-arrival',
         shipIndex: 0,
-        shipStartTime: 0,
         shipDuration: 4.2, // seconds spent welding each ship hull
         lastCycleTime: 0,
         lastT: 0,
@@ -827,13 +826,12 @@
 
     // advance the bus: board riders when it halts, release them when it leaves
     updateBus(t) {
-      if (!this.bus) { this._busHalt = false; this._busVisible = false; return; }
+      if (!this.bus) { this._busVisible = false; return; }
       const bus = this.busAt(t);
       const isHalt = !!(bus && bus.hazard);
       const isVisible = !!bus;
       if (isHalt) this.boardBus();
       if (this._busVisible && !isVisible) { this.bus.riders = []; this.busRode.clear(); }
-      this._busHalt = isHalt;
       this._busVisible = isVisible;
     }
 
@@ -868,7 +866,6 @@
           crew.shipIndex = 0;
           crew.targetShip = -1;   // force fresh random repair spots
           crew.t1 = null; crew.t2 = null;
-          crew.shipStartTime = t;
           crew.weldingStart = 0;
           crew.a1.x = stopX - 14; crew.a1.y = stopY;
           crew.a2.x = stopX + 14; crew.a2.y = stopY;
@@ -2129,7 +2126,6 @@
       // Direct camera affine transform matrix (zero save/restore matrix stack overhead)
       const a = this.dpr * z, d = this.dpr * z;
       const e = this.dpr * (ox - camx * z), f = this.dpr * (oy - camy * z);
-      this.worldA = a; this.worldD = d; this.worldE = e; this.worldF = f;
       ctx.setTransform(a, 0, 0, d, e, f);
       // Smooth upscaling for the pixel sprites (astronauts, desks, screens,
       // guard, furniture) and the baked art. Nearest-neighbour made every zoom

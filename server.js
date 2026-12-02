@@ -23,9 +23,10 @@ if (_sub === 'setup' || _sub === 'uninstall') {
 // ---------- config (single file: server settings + hosts) ----------
 const CONFIG_FILE = process.env.PC_CONFIG_FILE || path.join(__dirname, 'config.json');
 // session-name rule — the SINGLE source of truth. There is no shared module (no build
-// step), so it MUST be mirrored verbatim in the client (public/index.html, twice) and in
-// pitux (valid_name): a drift lets the client accept a name the server later rejects,
-// or reject one the server would accept. Keep the four copies identical by hand.
+// step), so it MUST be mirrored verbatim in the client (public/app.js: NAME_RE, used
+// by both the rename and new-session modals) and in pitux (valid_name): a drift lets
+// the client accept a name the server later rejects, or reject one the server would
+// accept. Keep all three copies identical by hand.
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // validate a raw config's hosts array → the well-formed hosts (bad entries dropped,
 // never invented). Single source of truth for host shape, shared by startup + runtime.
@@ -66,6 +67,25 @@ function writeConfigAtomic(obj) {
     try { fs.unlinkSync(tmp); } catch {}
     return e.message;
   }
+}
+// HTTP-edge wrappers around the config I/O: both reply 500 themselves and return
+// `undefined` (load) / `false` (save) on failure, so a handler just
+// `const cfg = await loadConfig(send); if (cfg === undefined) return;`.
+// NOTE: they deliberately do NOT touch the caches — configTouched()/resetHostCache()
+// stay at the call sites, because handleHostToggle pairs configTouched() with
+// invalidateHost(name) instead of a blanket reset.
+async function loadConfig(send) {
+  try {
+    return readConfig(false);
+  } catch (e) {
+    send(500, { error: 'cannot read config: ' + e.message });
+    return undefined;
+  }
+}
+async function saveConfig(cfg, send) {
+  const werr = writeConfigAtomic(cfg);
+  if (werr) { send(500, { error: 'cannot write config: ' + werr }); return false; }
+  return true;
 }
 const CONFIG = readConfig(true);
 const HOST = process.env.PC_HOST || CONFIG.host || '0.0.0.0';
@@ -957,6 +977,21 @@ function readBody(req) {
   });
 }
 
+// read + parse a JSON request body. Replies 400 itself and returns `undefined` when the
+// body is missing (`bad request body`) or unparseable (`invalid JSON`), so callers write
+// `const parsed = await jsonBody(req, send); if (parsed === undefined) return;`.
+// `detail` keeps handleApiConfig's richer "invalid JSON: <parser message>" reply.
+async function jsonBody(req, send, detail = false) {
+  const body = await readBody(req);
+  if (!body) { send(400, { error: 'bad request body' }); return undefined; }
+  try {
+    return JSON.parse(body);
+  } catch (e) {
+    send(400, { error: detail ? 'invalid JSON: ' + e.message : 'invalid JSON' });
+    return undefined;
+  }
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -1140,10 +1175,8 @@ async function handleApiSessions(req, res, url, send) {
     return send(200, { hosts: snap.hosts.map(({ at, ...h }) => h), pi: PI_CMD, cmdPresets: cmdPresets(), pollMs: POLL_MS, configError: snap.configError, net: NET_DISPLAY ? netRate() : undefined, polling: !hostsCacheAtRequest && hostsInflight !== null });
   }
   if (req.method === 'POST') {
-    const body = await readBody(req);
-    if (!body) return send(400, { error: 'bad request body' });
-    let parsed;
-    try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+    const parsed = await jsonBody(req, send);
+    if (parsed === undefined) return;
     const host = hostByName(String(parsed.host || 'localhost'));
     const name = String(parsed.name || '');
     if (!host) return send(400, { error: 'unknown host' });
@@ -1173,10 +1206,8 @@ async function handleApiSessions(req, res, url, send) {
 // follow the session (not its name), so an open terminal keeps working after a rename.
 async function handleApiRename(req, res, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const host = hostByName(String(parsed.host || 'localhost'));
   const from = String(parsed.from || '');
   const to = String(parsed.to || '');
@@ -1210,10 +1241,8 @@ async function handleApiConfig(req, res, send) {
     }
   }
   if (req.method === 'PUT') {
-    const body = await readBody(req);
-    if (!body) return send(400, { error: 'bad request body' });
-    let parsed;
-    try { parsed = JSON.parse(body); } catch (e) { return send(400, { error: 'invalid JSON: ' + e.message }); }
+    const parsed = await jsonBody(req, send, true);
+    if (parsed === undefined) return;
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return send(400, { error: 'config must be a JSON object' });
     // Validate port
     if (parsed.port !== undefined) {
@@ -1308,8 +1337,7 @@ async function handleApiConfig(req, res, send) {
       try { cur = readConfig(false).totp; } catch { cur = undefined; }
       if (typeof cur === 'string' && cur) parsed.totp = cur; else delete parsed.totp;
     }
-    const werr = writeConfigAtomic(parsed);
-    if (werr) return send(500, { error: 'cannot write config: ' + werr });
+    if (!(await saveConfig(parsed, send))) return;
     log.info('config', 'config updated via API', { keys: Object.keys(parsed).join(',') });
     configTouched(); // don't wait out the loadHosts stat gate
     resetHostCache(); // the host LIST itself may have changed (added/removed/renamed) → full re-poll
@@ -1337,10 +1365,8 @@ async function sendKeysToSession(host, name, keys) {
 // POST /api/sessions/:host/:name/send-keys — send keys to a session
 async function handleSendKeys(req, res, host, name, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const keys = parsed.keys;
   if (!Array.isArray(keys) || keys.length === 0 || keys.length > 8) {
     return send(400, { error: 'keys must be an array of 1-8 key names' });
@@ -1359,10 +1385,8 @@ async function handleSendKeys(req, res, host, name, send) {
 // POST /api/sessions/:host/:name/resize — resize the terminal
 async function handleResizeSession(req, res, host, name, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const cols = parsed.cols;
   const rows = parsed.rows;
   if (!Number.isInteger(cols) || cols < 2 || cols > 1000) {
@@ -1404,10 +1428,8 @@ async function handleGetSession(req, res, host, name, send) {
 // POST /api/hosts — add a host
 async function handleAddHost(req, res, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const name = parsed.name;
   const ssh = parsed.ssh;
   const cmd = parsed.cmd;
@@ -1418,15 +1440,14 @@ async function handleAddHost(req, res, send) {
   if (sshErr) return send(400, { error: sshErr });
   const cmdErr = validateCmdField(cmd);
   if (cmdErr) return send(400, { error: cmdErr });
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   if (!cfg.hosts) cfg.hosts = [];
   if (cfg.hosts.find((h) => h.name === name)) {
     return send(400, { error: 'host already exists: ' + name });
   }
   cfg.hosts.push({ name, ssh, cmd });
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host added', { host: name, remote: !!ssh });
   configTouched();
   resetHostCache();
@@ -1436,13 +1457,12 @@ async function handleAddHost(req, res, send) {
 // DELETE /api/hosts/:name — remove a host
 async function handleRemoveHost(req, res, name, send) {
   if (req.method !== 'DELETE') return send(405, { error: 'method not allowed' });
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   const idx = ((cfg && cfg.hosts) || []).findIndex((h) => h && h.name === name);
   if (idx === -1) return send(404, { error: 'host not found: ' + name });
   cfg.hosts.splice(idx, 1);
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host removed', { host: name });
   configTouched();
   resetHostCache();
@@ -1452,12 +1472,10 @@ async function handleRemoveHost(req, res, name, send) {
 // PUT /api/hosts/:name — update a host
 async function handleUpdateHost(req, res, name, send) {
   if (req.method !== 'PUT') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   const entry = ((cfg && cfg.hosts) || []).find((h) => h && h.name === name);
   if (!entry) return send(404, { error: 'host not found: ' + name });
   if (parsed.ssh !== undefined) {
@@ -1473,8 +1491,7 @@ async function handleUpdateHost(req, res, name, send) {
   if (parsed.enabled !== undefined) {
     if (parsed.enabled) delete entry.enabled; else entry.enabled = false;
   }
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host updated', { host: name, keys: Object.keys(parsed).join(',') });
   configTouched();
   resetHostCache();
@@ -1490,14 +1507,13 @@ async function handleHostToggle(req, res, send) {
   try { parsed = JSON.parse((await readBody(req)) || ''); } catch { return send(400, { error: 'invalid JSON' }); }
   const name = parsed && parsed.host;
   if (typeof name !== 'string' || !NAME_RE.test(name)) return send(400, { error: 'bad host name' });
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   const entry = ((cfg && cfg.hosts) || []).find((h) => h && h.name === name);
   if (!entry) return send(404, { error: 'host not in config: ' + name });
   const enabled = entry.enabled === false; // the new value (toggle)
   if (enabled) delete entry.enabled; else entry.enabled = false;
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host toggled', { host: name, enabled });
   configTouched();
   // force a re-poll of just this host on the next cycle (a disabled stub or a fresh
