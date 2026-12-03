@@ -6,6 +6,7 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 const { execFile, execFileSync } = require('child_process');
 const WebSocket = require('ws');
 const pty = require('node-pty');
@@ -21,11 +22,28 @@ if (_sub === 'setup' || _sub === 'uninstall') {
 }
 
 // ---------- config (single file: server settings + hosts) ----------
-const CONFIG_FILE = process.env.PC_CONFIG_FILE || path.join(__dirname, 'config.json');
+// Where the config lives, in order: PC_CONFIG_FILE, then ./config.json (what the docs
+// promise: "the directory you start it in"), then the install dir's config.json. The cwd
+// step is what makes a global npm install work — its __dirname is
+// /usr/lib/node_modules/tmux-webhub, where nobody puts a config — while a git checkout,
+// `node /path/to/server.js` and the tests (which always set PC_CONFIG_FILE) resolve
+// exactly as before.
+const CONFIG_FILE = (() => {
+  if (process.env.PC_CONFIG_FILE) return path.resolve(process.env.PC_CONFIG_FILE);
+  const local = path.resolve('config.json');
+  if (fs.existsSync(local)) return local;
+  return path.join(__dirname, 'config.json');
+})();
+// Relative cert/key paths are anchored on the CONFIG file's directory, not the install
+// directory: a global install is root-owned (its own .certs/ is not writable by the
+// user running it), while setup pins absolute paths anyway and a git checkout keeps
+// config.json next to server.js — so nothing that worked before moves.
+const CONFIG_DIR = path.dirname(CONFIG_FILE);
 // session-name rule — the SINGLE source of truth. There is no shared module (no build
-// step), so it MUST be mirrored verbatim in the client (public/index.html, twice) and in
-// pitux (valid_name): a drift lets the client accept a name the server later rejects,
-// or reject one the server would accept. Keep the four copies identical by hand.
+// step), so it MUST be mirrored verbatim in the client (public/app.js: NAME_RE, used
+// by both the rename and new-session modals) and in pitux (valid_name): a drift lets
+// the client accept a name the server later rejects, or reject one the server would
+// accept. Keep all three copies identical by hand.
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 // validate a raw config's hosts array → the well-formed hosts (bad entries dropped,
 // never invented). Single source of truth for host shape, shared by startup + runtime.
@@ -67,6 +85,25 @@ function writeConfigAtomic(obj) {
     return e.message;
   }
 }
+// HTTP-edge wrappers around the config I/O: both reply 500 themselves and return
+// `undefined` (load) / `false` (save) on failure, so a handler just
+// `const cfg = await loadConfig(send); if (cfg === undefined) return;`.
+// NOTE: they deliberately do NOT touch the caches — configTouched()/resetHostCache()
+// stay at the call sites, because handleHostToggle pairs configTouched() with
+// invalidateHost(name) instead of a blanket reset.
+async function loadConfig(send) {
+  try {
+    return readConfig(false);
+  } catch (e) {
+    send(500, { error: 'cannot read config: ' + e.message });
+    return undefined;
+  }
+}
+async function saveConfig(cfg, send) {
+  const werr = writeConfigAtomic(cfg);
+  if (werr) { send(500, { error: 'cannot write config: ' + werr }); return false; }
+  return true;
+}
 const CONFIG = readConfig(true);
 const HOST = process.env.PC_HOST || CONFIG.host || '0.0.0.0';
 const PORT = parseInt(process.env.PC_PORT || CONFIG.port || '8787', 10);
@@ -98,8 +135,8 @@ function token() {
 // Read at startup (changing twoFA needs a restart); the SECRET itself is hot-reloadable. TOKEN is hot-reloadable too (see token()).
 const TWOFA = CONFIG.twoFA === 'required' || CONFIG.twoFA === 'optional' ? CONFIG.twoFA : null;
 const TLS = process.env.PC_TLS !== undefined ? process.env.PC_TLS !== 'false' : CONFIG.tls !== false;
-const CERT = path.resolve(__dirname, CONFIG.cert || '.certs/cert.pem');
-const KEY = path.resolve(__dirname, CONFIG.key || '.certs/key.pem');
+const CERT = path.resolve(CONFIG_DIR, CONFIG.cert || '.certs/cert.pem');
+const KEY = path.resolve(CONFIG_DIR, CONFIG.key || '.certs/key.pem');
 // Secure flag on cookies: only over TLS. Over plain http:// (tls:false dev mode) a
 // Secure cookie is never sent by the browser, so cookie auth would silently never
 // persist — drop it so dev auth keeps working without TLS.
@@ -203,8 +240,9 @@ const log = {
   setLevel(name) { if (LOG_LEVELS[name]) logLevel = name; },
   _write(level, scope, msg, ctx) {
     if (LOG_LEVELS[level] < LOG_LEVELS[logLevel]) return;
+    const ts = new Date().toISOString(); // one timestamp for both sinks
     const entries = [];
-    let line = `${new Date().toISOString()} [${level}] [${scope}] ${msg}`;
+    let line = `${ts} [${level}] [${scope}] ${msg}`;
     if (ctx) for (const [k, v] of Object.entries(ctx)) {
       if (v === undefined || v === null || v === '') continue;
       const s = (typeof v === 'string' ? v : JSON.stringify(v)).slice(0, 300);
@@ -215,7 +253,7 @@ const log = {
     process.stderr.write(line + '\n');
     if (logFileFd !== null) {
       try {
-        const obj = { ts: new Date().toISOString(), level, scope, msg };
+        const obj = { ts, level, scope, msg };
         for (const [k, v] of entries) obj[k] = v;
         const line = JSON.stringify(obj) + '\n';
         fs.writeSync(logFileFd, line);
@@ -452,6 +490,11 @@ function timedRun(host, cmd, timeoutMs, maxBuffer) {
 // no-server / offline detection below is unchanged. (The \t below are REAL tabs.)
 const LIST_SH = `now=$(date +%s)
 _prevWList=$1
+# base64 with no line wraps, in ONE process: GNU takes -w0, BSD/macOS takes -b 0.
+# Probed once per poll (1 fork), replacing a base64+tr pair per session with output —
+# the newlines have to go: $cap is a single tab-separated field.
+B64W="-w0"
+base64 -w0 </dev/null >/dev/null 2>&1 || B64W="-b 0"
 out=$(tmux list-sessions -F '#{session_name}\t#{session_attached}\t#{pane_current_path}\t#{window_activity}\t#{pane_current_command}\t#{session_created}')
 st=$?
 [ "$st" -eq 0 ] || printf '%s\\n' "$out" >&2
@@ -475,7 +518,7 @@ if [ -n "$out" ]; then
     esac
     done
     IFS=$_if
-    [ -n "$prevw" ] && [ "$prevw" = "$w" ] || cap=$(tmux capture-pane -p -t "=$n:" -S -9 2>/dev/null | base64 | tr -d '\\n')
+    [ -n "$prevw" ] && [ "$prevw" = "$w" ] || cap=$(tmux capture-pane -p -t "=$n:" -S -9 2>/dev/null | base64 $B64W)
     case "$cmd" in
       pi|pi-bolt)
         # a session-file append always coincides with window output, so a stale window
@@ -668,11 +711,24 @@ const hostBackoff = new Map(); // hostName → nextRetryAt (ms epoch): offline h
 // Full cache reset (the host LIST itself may have changed): also drop the offline
 // backoff — the edit may have fixed the very host that was backing off
 function resetHostCache() { hostsCache = null; hostBackoff.clear(); }
+// The per-host caches (pane captures, pi last-line, invalidation/backoff marks) used to be
+// pruned only INSIDE listHostSessions — i.e. only for hosts still in the config — so
+// removing a host stranded its captures and pi lines for the life of the process. Prune
+// against the current host list on every poll: O(cached hosts), not O(sessions).
+function pruneHostCaches(wanted) {
+  const keep = new Set(wanted.map((h) => h.name));
+  for (const m of [capCache, piLastCache]) {
+    for (const name of m.keys()) if (!keep.has(name)) m.delete(name);
+  }
+  for (const name of invalidatedHosts) if (!keep.has(name)) invalidatedHosts.delete(name);
+  for (const name of hostBackoff.keys()) if (!keep.has(name)) hostBackoff.delete(name);
+}
 function refreshHosts(force = false) {
   if (hostsInflight) return hostsInflight;
   if (!force && !hasClients()) return Promise.resolve(hostsCache ? hostsCache.hosts : null);
   const now = Date.now();
   const wanted = loadHosts();
+  pruneHostCaches(wanted);
   const cached = new Map((hostsCache ? hostsCache.hosts : []).map((h) => [h.name, h]));
   // poll only the hosts whose entry is stale (or missing); fresh entries are kept.
   // Offline hosts inside their backoff window are skipped — each check costs a full
@@ -727,6 +783,20 @@ function invalidateHost(name) {
   invalidatedHosts.add(name);
   hostBackoff.delete(name); // a deliberate invalidation (toggle/rename/kill) re-checks immediately
   if (hostsCache) hostsCache.hosts = hostsCache.hosts.map((h) => (h.name === name ? { ...h, at: 0 } : h));
+}
+
+// Serialised GET /api/sessions body. hostsCache is REPLACED wholesale by every poll, so
+// its object identity is a natural generation key: every tab polling inside one poll
+// cycle then costs ONE stringify + N × 304 instead of N × (map + stringify + full body)
+// (measured body: 11 / 56 / 147 KB at 9 / 29 / 69 sessions, per client, every poll).
+let sessionsPayload = null; // { snap, polling, base, etag }
+function sessionsPayloadFor(snap, polling) {
+  if (!sessionsPayload || sessionsPayload.snap !== snap || sessionsPayload.polling !== polling) {
+    // strip the internal per-host `at` (would churn the client's change-detection snapshot)
+    const base = JSON.stringify({ hosts: snap.hosts.map(({ at, ...h }) => h), pi: PI_CMD, cmdPresets: cmdPresets(), pollMs: POLL_MS, configError: snap.configError, polling });
+    sessionsPayload = { snap, polling, base, etag: `"${crypto.createHash('sha1').update(base).digest('base64url').slice(0, 22)}"` };
+  }
+  return sessionsPayload;
 }
 setInterval(() => { refreshHosts().catch((e) => log.error('poll', 'refresh failed', { err: String((e && e.stack) || e) })); }, POLL_MS).unref();
 // prewarm: poll once at startup (force: no client is connected yet) so the first
@@ -957,6 +1027,21 @@ function readBody(req) {
   });
 }
 
+// read + parse a JSON request body. Replies 400 itself and returns `undefined` when the
+// body is missing (`bad request body`) or unparseable (`invalid JSON`), so callers write
+// `const parsed = await jsonBody(req, send); if (parsed === undefined) return;`.
+// `detail` keeps handleApiConfig's richer "invalid JSON: <parser message>" reply.
+async function jsonBody(req, send, detail = false) {
+  const body = await readBody(req);
+  if (!body) { send(400, { error: 'bad request body' }); return undefined; }
+  try {
+    return JSON.parse(body);
+  } catch (e) {
+    send(400, { error: detail ? 'invalid JSON: ' + e.message : 'invalid JSON' });
+    return undefined;
+  }
+}
+
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -970,7 +1055,7 @@ const MIME = {
 };
 // in-memory static buffer cache: non-vendor files are no-cache, so every load used to
 // stat + read from disk; now the disk read happens only when size/mtime changed
-const staticCache = new Map(); // full path → { size, mtimeMs, buffer, etag }
+const staticCache = new Map(); // full path → { size, mtimeMs, buffer, etag, type, br, gz }
 
 ensureCert();
 let tlsOpts = {};
@@ -1133,17 +1218,28 @@ async function handleApiSessions(req, res, url, send) {
     if (!hostsCache) await Promise.race([refreshHosts(), new Promise((res) => setTimeout(res, FIRST_POLL_CAP_MS).unref())]);
     else refreshHosts().catch(() => {});
     const snap = hostsCache || { hosts: [], configError: null };
-    // strip the internal per-host `at` (would churn the client's change-detection snapshot)
     // polling: true ONLY when this response is a placeholder (the cache was empty when
     // the request started and the first poll is still running). A background refresh
     // overlapping a normal request must NOT set it — the data served is the real cache.
-    return send(200, { hosts: snap.hosts.map(({ at, ...h }) => h), pi: PI_CMD, cmdPresets: cmdPresets(), pollMs: POLL_MS, configError: snap.configError, net: NET_DISPLAY ? netRate() : undefined, polling: !hostsCacheAtRequest && hostsInflight !== null });
+    const polling = !hostsCacheAtRequest && hostsInflight !== null;
+    const p = sessionsPayloadFor(snap, polling);
+    // The validator covers the cached payload, which deliberately EXCLUDES `net`: its 1 Hz
+    // sparkline history would churn the ETag every second and defeat the 304. When
+    // netDisplay is off (the body then has no `net` at all) a quiet dashboard answers 304.
+    if (!NET_DISPLAY && req.headers['if-none-match'] === p.etag) {
+      res.writeHead(304, { ETag: p.etag, ...SEC_HEADERS });
+      return res.end();
+    }
+    // netDisplay on → the body really does change every second, so emit a fresh 200 and
+    // splice the net block onto the cached string (no re-stringify of the hosts tree)
+    const body = NET_DISPLAY ? p.base.slice(0, -1) + ',"net":' + JSON.stringify(netRate()) + '}' : p.base;
+    // no-cache: always revalidate, so a heuristic browser cache can never serve a stale
+    // dashboard between polls (the 304 above makes that revalidation free)
+    return send(200, body, NET_DISPLAY ? { 'Cache-Control': 'no-cache' } : { ETag: p.etag, 'Cache-Control': 'no-cache' });
   }
   if (req.method === 'POST') {
-    const body = await readBody(req);
-    if (!body) return send(400, { error: 'bad request body' });
-    let parsed;
-    try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+    const parsed = await jsonBody(req, send);
+    if (parsed === undefined) return;
     const host = hostByName(String(parsed.host || 'localhost'));
     const name = String(parsed.name || '');
     if (!host) return send(400, { error: 'unknown host' });
@@ -1173,10 +1269,8 @@ async function handleApiSessions(req, res, url, send) {
 // follow the session (not its name), so an open terminal keeps working after a rename.
 async function handleApiRename(req, res, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const host = hostByName(String(parsed.host || 'localhost'));
   const from = String(parsed.from || '');
   const to = String(parsed.to || '');
@@ -1210,10 +1304,8 @@ async function handleApiConfig(req, res, send) {
     }
   }
   if (req.method === 'PUT') {
-    const body = await readBody(req);
-    if (!body) return send(400, { error: 'bad request body' });
-    let parsed;
-    try { parsed = JSON.parse(body); } catch (e) { return send(400, { error: 'invalid JSON: ' + e.message }); }
+    const parsed = await jsonBody(req, send, true);
+    if (parsed === undefined) return;
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return send(400, { error: 'config must be a JSON object' });
     // Validate port
     if (parsed.port !== undefined) {
@@ -1308,8 +1400,7 @@ async function handleApiConfig(req, res, send) {
       try { cur = readConfig(false).totp; } catch { cur = undefined; }
       if (typeof cur === 'string' && cur) parsed.totp = cur; else delete parsed.totp;
     }
-    const werr = writeConfigAtomic(parsed);
-    if (werr) return send(500, { error: 'cannot write config: ' + werr });
+    if (!(await saveConfig(parsed, send))) return;
     log.info('config', 'config updated via API', { keys: Object.keys(parsed).join(',') });
     configTouched(); // don't wait out the loadHosts stat gate
     resetHostCache(); // the host LIST itself may have changed (added/removed/renamed) → full re-poll
@@ -1337,10 +1428,8 @@ async function sendKeysToSession(host, name, keys) {
 // POST /api/sessions/:host/:name/send-keys — send keys to a session
 async function handleSendKeys(req, res, host, name, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const keys = parsed.keys;
   if (!Array.isArray(keys) || keys.length === 0 || keys.length > 8) {
     return send(400, { error: 'keys must be an array of 1-8 key names' });
@@ -1359,10 +1448,8 @@ async function handleSendKeys(req, res, host, name, send) {
 // POST /api/sessions/:host/:name/resize — resize the terminal
 async function handleResizeSession(req, res, host, name, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const cols = parsed.cols;
   const rows = parsed.rows;
   if (!Number.isInteger(cols) || cols < 2 || cols > 1000) {
@@ -1404,10 +1491,8 @@ async function handleGetSession(req, res, host, name, send) {
 // POST /api/hosts — add a host
 async function handleAddHost(req, res, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
   const name = parsed.name;
   const ssh = parsed.ssh;
   const cmd = parsed.cmd;
@@ -1418,15 +1503,14 @@ async function handleAddHost(req, res, send) {
   if (sshErr) return send(400, { error: sshErr });
   const cmdErr = validateCmdField(cmd);
   if (cmdErr) return send(400, { error: cmdErr });
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   if (!cfg.hosts) cfg.hosts = [];
   if (cfg.hosts.find((h) => h.name === name)) {
     return send(400, { error: 'host already exists: ' + name });
   }
   cfg.hosts.push({ name, ssh, cmd });
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host added', { host: name, remote: !!ssh });
   configTouched();
   resetHostCache();
@@ -1436,13 +1520,12 @@ async function handleAddHost(req, res, send) {
 // DELETE /api/hosts/:name — remove a host
 async function handleRemoveHost(req, res, name, send) {
   if (req.method !== 'DELETE') return send(405, { error: 'method not allowed' });
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   const idx = ((cfg && cfg.hosts) || []).findIndex((h) => h && h.name === name);
   if (idx === -1) return send(404, { error: 'host not found: ' + name });
   cfg.hosts.splice(idx, 1);
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host removed', { host: name });
   configTouched();
   resetHostCache();
@@ -1452,12 +1535,10 @@ async function handleRemoveHost(req, res, name, send) {
 // PUT /api/hosts/:name — update a host
 async function handleUpdateHost(req, res, name, send) {
   if (req.method !== 'PUT') return send(405, { error: 'method not allowed' });
-  const body = await readBody(req);
-  if (!body) return send(400, { error: 'bad request body' });
-  let parsed;
-  try { parsed = JSON.parse(body); } catch { return send(400, { error: 'invalid JSON' }); }
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const parsed = await jsonBody(req, send);
+  if (parsed === undefined) return;
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   const entry = ((cfg && cfg.hosts) || []).find((h) => h && h.name === name);
   if (!entry) return send(404, { error: 'host not found: ' + name });
   if (parsed.ssh !== undefined) {
@@ -1473,8 +1554,7 @@ async function handleUpdateHost(req, res, name, send) {
   if (parsed.enabled !== undefined) {
     if (parsed.enabled) delete entry.enabled; else entry.enabled = false;
   }
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host updated', { host: name, keys: Object.keys(parsed).join(',') });
   configTouched();
   resetHostCache();
@@ -1490,14 +1570,13 @@ async function handleHostToggle(req, res, send) {
   try { parsed = JSON.parse((await readBody(req)) || ''); } catch { return send(400, { error: 'invalid JSON' }); }
   const name = parsed && parsed.host;
   if (typeof name !== 'string' || !NAME_RE.test(name)) return send(400, { error: 'bad host name' });
-  let cfg;
-  try { cfg = readConfig(false); } catch (e) { return send(500, { error: 'cannot read config: ' + e.message }); }
+  const cfg = await loadConfig(send);
+  if (cfg === undefined) return;
   const entry = ((cfg && cfg.hosts) || []).find((h) => h && h.name === name);
   if (!entry) return send(404, { error: 'host not in config: ' + name });
   const enabled = entry.enabled === false; // the new value (toggle)
   if (enabled) delete entry.enabled; else entry.enabled = false;
-  const werr = writeConfigAtomic(cfg);
-  if (werr) return send(500, { error: 'cannot write config: ' + werr });
+  if (!(await saveConfig(cfg, send))) return;
   log.info('config', 'host toggled', { host: name, enabled });
   configTouched();
   // force a re-poll of just this host on the next cycle (a disabled stub or a fresh
@@ -1558,6 +1637,47 @@ if (TLS) {
 
 // static files: unauthenticated browsers get the login page for '/', other assets 401.
 // ETag (size+mtime) + Cache-Control: vendored assets are immutable, html revalidates.
+// Text assets are served PRE-COMPRESSED: brotli when the client accepts it, gzip
+// otherwise, both built once in the cache-fill path so every later request is a memcpy.
+// Measured 760 KB → 181 KB at brotli q11; q6 keeps 96 % of that gain for ~4 ms on the
+// biggest file (xterm.js 283 K → 61 K), which is why q6 and not the default q11.
+const COMPRESSIBLE = new Set(['.html', '.js', '.css', '.json', '.svg']);
+const BROTLI_OPTS = { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 6 } };
+const GZIP_OPTS = { level: 6 };
+// does the client accept this encoding? `q=0` explicitly means "not acceptable"
+function acceptsEncoding(header, name) {
+  for (const part of String(header || '').split(',')) {
+    const bits = part.trim().split(';');
+    if (bits[0].trim().toLowerCase() !== name) continue;
+    const q = bits.find((b) => b.trim().startsWith('q='));
+    return !q || parseFloat(q.trim().slice(2)) > 0;
+  }
+  return false;
+}
+function pickEncoding(req, c) {
+  if (!c.br) return null; // not compressible, or the data is too small to bother
+  const accept = req.headers['accept-encoding'];
+  if (acceptsEncoding(accept, 'br')) return 'br';
+  if (c.gz && acceptsEncoding(accept, 'gzip')) return 'gz';
+  return null;
+}
+// Serve one cached asset: 304 on a matching validator, else the pre-compressed body the
+// client asked for. The ETag is still size+mtime but qualified with the representation:
+// a client holding the brotli body must not be told "304" for a gzip/identity request.
+function serveCached(req, res, c, cc) {
+  const enc = pickEncoding(req, c);
+  const etag = enc ? c.etag.replace(/"$/, '-' + enc + '"') : c.etag;
+  const headers = { ETag: etag, 'Cache-Control': cc, ...(c.br ? { Vary: 'Accept-Encoding' } : {}), ...SEC_HEADERS };
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
+  const body = enc === 'br' ? c.br : enc === 'gz' ? c.gz : c.buffer;
+  res.writeHead(200, {
+    'Content-Type': c.type,
+    'Content-Length': body.length,
+    ...(enc ? { 'Content-Encoding': enc === 'br' ? 'br' : 'gzip' } : {}),
+    ...headers,
+  });
+  res.end(req.method === 'HEAD' ? undefined : body);
+}
 function serveStatic(req, res, url) {
   // the login page's assets: the only things an unauthenticated browser may fetch.
   // '/' serves login.html, which loads /login.js (form logic) + /vendor/qrcode.js
@@ -1570,11 +1690,10 @@ function serveStatic(req, res, url) {
                        url.pathname.startsWith('/fonts/');
   if (!authed(req) && !isLoginAsset) {
     if (url.pathname === '/') {
-      return fs.readFile(path.join(PUBLIC_DIR, 'login.html'), (err, data) => {
-        if (err) { res.writeHead(500, SEC_HEADERS); return res.end('login page missing'); }
-        res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache', ...SEC_HEADERS });
-        res.end(req.method === 'HEAD' ? undefined : data);
-      });
+      // through the same stat/cache/ETag/compression path as every other asset: this
+      // used to be a readFile per request with no validator, so the one route reachable
+      // without a token could never answer 304 (and paid a disk read every hit)
+      return serveFile(path.join(PUBLIC_DIR, 'login.html'), req, res, { code: 500, body: 'login page missing' });
     }
     res.writeHead(401, SEC_HEADERS); return res.end('unauthorized');
   }
@@ -1586,31 +1705,49 @@ function serveStatic(req, res, url) {
   if (!full.startsWith(PUBLIC_DIR + path.sep) && full !== PUBLIC_DIR) {
     res.writeHead(404, SEC_HEADERS); return res.end('not found');
   }
+  return serveFile(full, req, res);
+}
+
+// Serve one file below PUBLIC_DIR: stat → cache hit → pre-compressed body. Truly vendored
+// libs (xterm, qrcode, the herdr-world town-art bundle) are immutable; space-art.js is OUR
+// space-theme override and changes often, so it revalidates (no-cache + ETag) — otherwise a
+// browser would keep a stale copy for a year and never see art fixes (e.g. the minion eye
+// count). `missing` overrides the 404 for callers with their own error response.
+function serveFile(full, req, res, missing) {
+  const notFound = () => {
+    if (missing) { res.writeHead(missing.code, SEC_HEADERS); return res.end(missing.body); }
+    res.writeHead(404, SEC_HEADERS); res.end('not found');
+  };
   fs.stat(full, (err, st) => {
-    if (err || !st.isFile()) { res.writeHead(404, SEC_HEADERS); return res.end('not found'); }
-    // Truly vendored libs (xterm, qrcode, the herdr-world town-art bundle) are
-    // immutable. space-art.js is OUR space-theme override and changes often, so
-    // it revalidates (no-cache + ETag) — otherwise a browser would keep a stale
-    // copy for a year and never see art fixes (e.g. the minion eye count).
+    if (err || !st.isFile()) return notFound();
     const isVendored = full.startsWith(PUBLIC_DIR + path.sep + 'vendor' + path.sep);
     const isOurArt = full === path.join(PUBLIC_DIR, 'vendor', 'space-art.js');
     const cc = (isVendored && !isOurArt)
       ? 'public, max-age=31536000, immutable'
       : 'no-cache';
-    const respond = (c) => {
-      if (req.headers['if-none-match'] === c.etag) {
-        res.writeHead(304, { ETag: c.etag, 'Cache-Control': cc, ...SEC_HEADERS });
-        return res.end();
-      }
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(full)] || 'application/octet-stream', ETag: c.etag, 'Cache-Control': cc, ...SEC_HEADERS });
-      res.end(req.method === 'HEAD' ? undefined : c.buffer);
-    };
     const c = staticCache.get(full);
-    if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return respond(c);
+    if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return serveCached(req, res, c, cc);
     fs.readFile(full, (err2, data) => {
-      if (err2) { res.writeHead(404, SEC_HEADERS); return res.end('not found'); }
-      staticCache.set(full, { size: st.size, mtimeMs: st.mtimeMs, buffer: data, etag: `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"` });
-      respond(staticCache.get(full));
+      if (err2) return notFound();
+      const ext = path.extname(full).toLowerCase();
+      const entry = {
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        buffer: data,
+        type: MIME[path.extname(full)] || 'application/octet-stream',
+        etag: `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`,
+        br: null,
+        gz: null,
+      };
+      // one-time compression (fonts/images are already compressed containers: skipped)
+      if (COMPRESSIBLE.has(ext) && data.length >= 1024) {
+        try {
+          entry.br = zlib.brotliCompressSync(data, BROTLI_OPTS);
+          entry.gz = zlib.gzipSync(data, GZIP_OPTS);
+        } catch { entry.br = null; entry.gz = null; }
+      }
+      staticCache.set(full, entry);
+      serveCached(req, res, entry, cc);
     });
   });
 }
@@ -1641,7 +1778,9 @@ const server = (TLS ? https : http).createServer(tlsOpts, async (req, res) => {
     // where the URL failed to parse and `url` is still undefined)
     log.debug('http', `${req.method} ${req.url} → ${code}`, { ip: req.socket.remoteAddress || '?', ms: Date.now() - t0 });
     res.writeHead(code, { 'Content-Type': 'application/json', ...SEC_HEADERS, ...extraHeaders });
-    res.end(JSON.stringify(obj));
+    // a pre-serialised body is passed as a string (GET /api/sessions caches its JSON per
+    // poll generation); everything else is an object to encode
+    res.end(typeof obj === 'string' ? obj : JSON.stringify(obj));
   };
   // an unparseable request target (e.g. absolute-form "GET http://[::1") must not throw
   // out of the handler — that leaves the connection hanging with no response

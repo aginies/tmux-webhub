@@ -57,6 +57,9 @@
   const ANTIC_DUR = 3.2;      // s an antic lasts
   const FIGHT_WINDOW = 10;    // s bucket a brawl assignment lives in
   const CHECK_MS = 1800;      // ms the ✓ ("report done") shows at the front desk
+  // kinds of the depth-sorted dynamic layer (draw()): the slots are reused every frame,
+  // so the drawable is a kind + up to five refs instead of a fresh closure per drawable
+  const DK_POD = 1, DK_NAPPER = 2, DK_FIGHTER = 3, DK_AGENT = 4, DK_WALKER = 5, DK_BUSSTOP = 6, DK_BUS = 7, DK_GUARD = 8;
   // byte formatting for the network console (the header readout has its own copy in app.js)
   const fmtB = (b) => b >= 1048576 ? (b / 1048576).toFixed(1) + ' MB' : b >= 1024 ? (b / 1024).toFixed(1) + ' KB' : Math.round(b) + ' B';
   const fmtBps = (b) => fmtB(b) + '/s';
@@ -93,7 +96,6 @@
       this.repairCrew = {
         state: 'waiting-arrival',
         shipIndex: 0,
-        shipStartTime: 0,
         shipDuration: 4.2, // seconds spent welding each ship hull
         lastCycleTime: 0,
         lastT: 0,
@@ -339,6 +341,42 @@
       this.holoBeamActive = bakeBeam(true);
       this.holoBeamWorking = bakeBeam(false);
 
+      // Pre-baked weld flare (drawRepairCrew) and bus thruster plume (drawBus): both were
+      // a createRadialGradient / createLinearGradient built per frame at a fixed colour
+      // ramp, only moved to the hit point — same treatment as the pod glow above.
+      const bakeWeldFlare = () => {
+        const c = document.createElement('canvas');
+        c.width = 48; c.height = 48; // 2x bake (drawn at 24×24)
+        const fc = c.getContext('2d');
+        const fg = fc.createRadialGradient(24, 24, 0, 24, 24, 24);
+        fg.addColorStop(0, '#ffffff');
+        fg.addColorStop(0.35, '#38bdf8');
+        fg.addColorStop(0.7, 'rgba(0, 229, 255, 0.4)');
+        fg.addColorStop(1, 'rgba(0, 229, 255, 0)');
+        fc.fillStyle = fg;
+        fc.fillRect(0, 0, 48, 48);
+        return c;
+      };
+      this.weldFlare = bakeWeldFlare();
+      const bakePlume = () => {
+        const c = document.createElement('canvas');
+        c.width = 64; c.height = 24; // 2x bake of a 32×12 plume, stretched to the pulse length
+        const pc = c.getContext('2d');
+        const pg = pc.createLinearGradient(0, 0, 64, 0);
+        pg.addColorStop(0, 'rgba(0, 229, 255, 0)');
+        pg.addColorStop(0.5, 'rgba(0, 229, 255, 0.45)');
+        pg.addColorStop(1, '#ffffff');
+        pc.fillStyle = pg;
+        pc.beginPath();
+        pc.moveTo(64, 2);
+        pc.lineTo(0, 12);
+        pc.lineTo(64, 22);
+        pc.closePath();
+        pc.fill();
+        return c;
+      };
+      this.busPlume = bakePlume();
+
       // Pre-baked settings gear badges (drawCenterBadge)
       const bakeCenterBadge = (hover) => {
         const c = document.createElement('canvas');
@@ -408,6 +446,8 @@
       canvas.addEventListener('dblclick', (e) => this.onDblClick(e));
       canvas.addEventListener('pointerleave', () => this.setHover(null, null));
       window.addEventListener('resize', () => this.resize());
+      // a scroll (any scroller, including nested panes) moves the canvas: drop the rect
+      window.addEventListener('scroll', () => { this._rect = null; }, { passive: true, capture: true });
       // map controls (+ / − / All): zoom about the view center, fit the whole town
       const ctl = document.getElementById('town-ctl');
       if (ctl) {
@@ -451,6 +491,7 @@
     }
 
     resize() {
+      this._rect = null; // the canvas moved: cvRect() re-measures on next use
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const w = this.cv.clientWidth, h = this.cv.clientHeight;
       if (!w || !h) return;
@@ -498,6 +539,13 @@
       // A poll (SSH sync of each host's tmux sessions) just happened → the
       // guards acknowledge it: visor blinks 3 times, then settles back to gold.
       this.guardBlinkUntil = performance.now() / 1000 + GUARD_BLINK_STEP * 6;
+      // `this.hosts` MUST be the incoming list before the sig is computed: hostOff()
+      // reads this.hosts, so signing against the previous poll flagged every host of
+      // an unseen list as ':off' (hostOff → !h). The first poll after connect then
+      // signed ["host:off"] while the second signed ["host"], the sig differed with
+      // no actual change, and the whole town was re-built + re-centred one poll
+      // later — the phantom "page reload" a few seconds after opening the town.
+      this.hosts = hosts;
       const sessions = new Map();
       const sigHosts = [], sigRooms = [];
       for (const h of hosts) {
@@ -514,7 +562,6 @@
       // host:name, and nothing else ever removes it, so the cache would grow without
       // bound as sessions come and go over the page's lifetime.
       for (const k of [...this.previewCache.keys()]) if (!sessions.has(k)) this.previewCache.delete(k);
-      this.hosts = hosts;
       const hostSig = JSON.stringify(sigHosts);
       const sig = JSON.stringify([sigHosts, sigRooms]);
       if (sig !== this.specSig) {
@@ -827,13 +874,12 @@
 
     // advance the bus: board riders when it halts, release them when it leaves
     updateBus(t) {
-      if (!this.bus) { this._busHalt = false; this._busVisible = false; return; }
+      if (!this.bus) { this._busVisible = false; return; }
       const bus = this.busAt(t);
       const isHalt = !!(bus && bus.hazard);
       const isVisible = !!bus;
       if (isHalt) this.boardBus();
       if (this._busVisible && !isVisible) { this.bus.riders = []; this.busRode.clear(); }
-      this._busHalt = isHalt;
       this._busVisible = isVisible;
     }
 
@@ -868,7 +914,6 @@
           crew.shipIndex = 0;
           crew.targetShip = -1;   // force fresh random repair spots
           crew.t1 = null; crew.t2 = null;
-          crew.shipStartTime = t;
           crew.weldingStart = 0;
           crew.a1.x = stopX - 14; crew.a1.y = stopY;
           crew.a2.x = stopX + 14; crew.a2.y = stopY;
@@ -978,16 +1023,8 @@
           ctx.lineTo(wx, wy);
           ctx.stroke();
 
-          // Pulsing plasma weld flare on the hull
-          const flare = ctx.createRadialGradient(wx, wy, 0, wx, wy, 12);
-          flare.addColorStop(0, '#ffffff');
-          flare.addColorStop(0.35, '#38bdf8');
-          flare.addColorStop(0.7, 'rgba(0, 229, 255, 0.4)');
-          flare.addColorStop(1, 'transparent');
-          ctx.fillStyle = flare;
-          ctx.beginPath();
-          ctx.arc(wx, wy, 12, 0, Math.PI * 2);
-          ctx.fill();
+          // Pulsing plasma weld flare on the hull (pre-baked sprite)
+          ctx.drawImage(this.weldFlare, wx - 12, wy - 12, 24, 24);
 
           // Flying golden spark particles
           ctx.fillStyle = '#fef08a';
@@ -1667,6 +1704,14 @@
       return [this.cam.x + (sx - w / 2) / this.cam.z, this.cam.y + (sy - h / 2) / this.cam.z];
     }
 
+    // The canvas only moves when the layout does (resize/scroll), so the rect is cached:
+    // the hover path used to call getBoundingClientRect() on every pointermove, i.e. a
+    // forced layout flush 60-120 times a second while the mouse was over the map.
+    cvRect() {
+      if (!this._rect) this._rect = this.cv.getBoundingClientRect();
+      return this._rect;
+    }
+
     podAt(wx, wy) {
       if (!this.town) return null;
       // moving agents: a napper on the sofa or a walker in between is the
@@ -1827,10 +1872,18 @@
       // (and other overlays) sits on top of the map in town view; hovering the
       // console must not leak map tooltips through from underneath.
       if (e.target !== this.cv) {
+        this.hoverDirty = false;
         this.setHover(null, null);
         return;
       }
-      this.updateHover(e);
+      // The tooltip follows the cursor immediately — that is now layout-read free (its
+      // size is measured once per hover kind, in setHover). The hit test that decides
+      // WHAT is under the cursor walks every pod/sign/ship item, so it is coalesced onto
+      // the frame that is already scheduled (see frame()).
+      this.ptrX = e.clientX;
+      this.ptrY = e.clientY;
+      this.hoverDirty = true;
+      this.moveTip(e.clientX, e.clientY);
     }
 
     onPointerUp(e) {
@@ -1905,16 +1958,16 @@
       this.fitCamera(false);
     }
 
-    updateHover(e) {
-      const rect = this.cv.getBoundingClientRect();
-      const [wx, wy] = this.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+    updateHover(cx, cy) {
+      const rect = this.cvRect();
+      const [wx, wy] = this.screenToWorld(cx - rect.left, cy - rect.top);
       // Check storage ship manifest session pills or starship hull
       if (this.town && this.town.storageShip) {
         const s = this.town.storageShip;
         if (s.visItems) {
           for (const item of s.visItems) {
             if (wx >= item.x && wx <= item.x + item.w && wy >= item.y && wy <= item.y + item.h) {
-              this.setHover({ type: 'host-vis', host: item.host }, e);
+              this.setHover({ type: 'host-vis', host: item.host }, cx, cy);
               return;
             }
           }
@@ -1922,7 +1975,7 @@
         if (s.items) {
           for (const item of s.items) {
             if (wx >= item.x && wx <= item.x + item.w && wy >= item.y && wy <= item.y + item.h) {
-              this.setHover({ type: 'manifest-session', key: item.key, host: item.host }, e);
+              this.setHover({ type: 'manifest-session', key: item.key, host: item.host }, cx, cy);
               return;
             }
           }
@@ -1930,19 +1983,19 @@
         if (s.hostItems) {
           for (const item of s.hostItems) {
             if (wx >= item.x && wx <= item.x + item.w && wy >= item.y && wy <= item.y + item.h) {
-              this.setHover({ type: 'host-sign', host: item.host }, e);
+              this.setHover({ type: 'host-sign', host: item.host }, cx, cy);
               return;
             }
           }
         }
         if (wx >= s.x - 14 && wx <= s.x + s.w + 14 && wy >= s.y - 4 && wy <= s.y + s.h + 8) {
-          this.setHover({ type: 'storage-ship' }, e);
+          this.setHover({ type: 'storage-ship' }, cx, cy);
           return;
         }
       }
       const signHost = this.signAt(wx, wy);
       if (signHost) {
-        this.setHover({ type: 'host-sign', host: signHost }, e);
+        this.setHover({ type: 'host-sign', host: signHost }, cx, cy);
         return;
       }
       const screen = this.previewAt(wx, wy);
@@ -1951,15 +2004,17 @@
       const plus = screen || agent || pod ? null : this.plusAt(wx, wy);
       const b = screen || agent || pod || plus ? null : this.buildingAt(wx, wy);
       const c = screen || agent || pod || plus || b ? null : this.centerAt(wx, wy);
-      this.setHover(screen ? { type: 'pod', ...screen } : agent ? { type: 'agent', ...agent } : pod ? { type: 'pod', ...pod } : plus ? { type: 'plus', host: plus } : b ? { type: 'building', b } : c ? { type: 'center' } : null, e);
+      this.setHover(screen ? { type: 'pod', ...screen } : agent ? { type: 'agent', ...agent } : pod ? { type: 'pod', ...pod } : plus ? { type: 'plus', host: plus } : b ? { type: 'building', b } : c ? { type: 'center' } : null, cx, cy);
     }
 
-    setHover(hover, e) {
-      const changed = JSON.stringify(this.hoverKey()) !== JSON.stringify(hover ? this.hoverId(hover) : null);
+    setHover(hover, cx, cy) {
+      // hoverKey()/hoverId() already return strings: the old JSON.stringify round-trip
+      // (twice, on values that are strings) ran on every pointermove
+      const changed = this.hoverKey() !== (hover ? this.hoverId(hover) : null);
       this.hover = hover;
       this.cv.style.cursor = hover ? 'pointer' : 'grab';
       const tip = this.tip;
-      if (!hover || !e || !this.on) { if (tip) tip.hidden = true; if (changed) this.needsRedraw = true; return; }
+      if (!hover || cx == null || !this.on) { if (tip) tip.hidden = true; if (changed) this.needsRedraw = true; return; }
       if (tip) {
         if (hover.type === 'pod') {
           const s = this.sessions.get(hover.key);
@@ -1996,12 +2051,20 @@
           tip.firstChild.textContent = hover.b.hostKey;
         }
         tip.hidden = false;
-        const x = clamp(e.clientX + 14, 4, innerWidth - tip.offsetWidth - 4);
-        const y = clamp(e.clientY + 12, 4, innerHeight - tip.offsetHeight - 4);
-        tip.style.left = x + 'px';
-        tip.style.top = y + 'px';
+        // measure the tooltip once per hover KIND (its content only changes when the
+        // hover id does), not per pointermove: offsetWidth/offsetHeight force a layout
+        if (changed || !this.tipW) { this.tipW = tip.offsetWidth; this.tipH = tip.offsetHeight; }
+        this.moveTip(cx, cy);
       }
       if (changed) this.needsRedraw = true;
+    }
+
+    // Park the tooltip at the cursor without touching the layout tree
+    moveTip(cx, cy) {
+      const tip = this.tip;
+      if (!tip || tip.hidden) return;
+      tip.style.left = clamp(cx + 14, 4, innerWidth - (this.tipW || 0) - 4) + 'px';
+      tip.style.top = clamp(cy + 12, 4, innerHeight - (this.tipH || 0) - 4) + 'px';
     }
 
     hoverId(hover) {
@@ -2042,6 +2105,12 @@
       }
       this._lastFrameTime = now;
       const t = now / 1000;
+
+      // hover hit-test coalesced from pointermove (see onPointerMove)
+      if (this.hoverDirty) {
+        this.hoverDirty = false;
+        this.updateHover(this.ptrX, this.ptrY);
+      }
 
       // camera easing
       if (this.target) {
@@ -2129,7 +2198,6 @@
       // Direct camera affine transform matrix (zero save/restore matrix stack overhead)
       const a = this.dpr * z, d = this.dpr * z;
       const e = this.dpr * (ox - camx * z), f = this.dpr * (oy - camy * z);
-      this.worldA = a; this.worldD = d; this.worldE = e; this.worldF = f;
       ctx.setTransform(a, 0, 0, d, e, f);
       // Smooth upscaling for the pixel sprites (astronauts, desks, screens,
       // guard, furniture) and the baked art. Nearest-neighbour made every zoom
@@ -2161,8 +2229,18 @@
         this.drawCitadelClock(ctx);
       }
 
-      // dynamic desk layer, depth-sorted (pods and the moving agents together)
-      const list = [];
+      // dynamic desk layer, depth-sorted (pods and the moving agents together).
+      // The array AND its slot objects are reused across frames: this used to allocate a
+      // new array, a [depth, closure] tuple and a closure per drawable on every frame.
+      const list = this._depthSlots || (this._depthSlots = []);
+      let dn = 0;
+      const push = (depth, k, a, b, c, d, e) => {
+        let o = list[dn];
+        if (!o) { o = { depth: 0, k: 0, a: null, b: null, c: null, d: null, e: null }; list.push(o); }
+        o.depth = depth; o.k = k;
+        o.a = a; o.b = b; o.c = c; o.d = d; o.e = e;
+        dn++;
+      };
       const bubbles = [];
       const frame = REDUCED ? 0 : Math.floor(t * 6);
 
@@ -2184,37 +2262,56 @@
         const state = s ? (s.activity ? 'working' : 'idle') : 'off';
         // seated only when the agent is actually at the desk — any nap state
         // (walking, checking, at an activity) means the chair is empty
-        list.push([info.cell.y * TT + 52, () => this.drawPod(info, name, state, t, key, frame, !nap, bubbles)]);
+        push(info.cell.y * TT + 52, DK_POD, info, name, state, key, !nap);
         if (nap) {
           if (nap.phase === 'checking' || nap.phase === 'activity' || nap.phase === 'waiting-bus') {
             const pos = nap.phase === 'checking' ? this.frontPos(nap.b) : (nap.p && nap.p.spot);
             if (pos) {
               // naps lie down on the sofa; fighters brawl; everything else stands
               if (nap.phase === 'activity' && nap.p && nap.p.activity === 'nap')
-                list.push([pos.y + 8, () => this.drawNapper(key, nap, bubbles)]);
+                push(pos.y + 8, DK_NAPPER, key, nap);
               else if (nap.phase === 'activity' && nap.p && nap.p.activity === 'fight')
-                list.push([pos.y + 8, () => this.drawFighter(key, nap, pos, bubbles, t)]);
+                push(pos.y + 8, DK_FIGHTER, key, nap, pos);
               else
-                list.push([pos.y + 8, () => this.drawAgentAt(key, nap, pos, bubbles)]);
+                push(pos.y + 8, DK_AGENT, key, nap, pos);
             }
           } else {
             const r = this.napPos(nap, t);
-            if (r[3] < 1) list.push([r[1] + 2, () => this.drawWalker(key, nap, r, t)]);
+            if (r[3] < 1) push(r[1] + 2, DK_WALKER, key, nap, r);
           }
         }
       }
       // the bus stop and the bus (on the street, depth-sorted by feet y)
       if (this.bus) {
         const s = this.bus.stop;
-        list.push([s.wait.y + 1, () => this.drawBusStop(s)]);
+        push(s.wait.y + 1, DK_BUSSTOP, s);
         const bus = this.busAt(t);
-        if (bus) list.push([bus.y + 8, () => this.drawBus(bus, t)]);
+        if (bus) push(bus.y + 8, DK_BUS, bus);
       }
       // the imperial guards patrol each office entrance (in front of the facade)
       for (const g of this.guards) {
-        list.push([g.y + 2, () => this.drawGuard(g, t)]);
+        push(g.y + 2, DK_GUARD, g);
       }
-      list.sort((a, b) => a[0] - b[0]).forEach((e) => e[1]());
+      // unused slots must never be drawn again: park them past the live prefix (and drop
+      // their refs, so a killed session's pod/nap state is not retained by the array)
+      for (let i = dn; i < list.length; i++) {
+        const o = list[i];
+        o.depth = Infinity; o.a = o.b = o.c = o.d = o.e = null;
+      }
+      list.sort((x, y) => x.depth - y.depth);
+      for (let i = 0; i < dn; i++) {
+        const o = list[i];
+        switch (o.k) {
+          case DK_POD: this.drawPod(o.a, o.b, o.c, t, o.d, frame, o.e, bubbles); break;
+          case DK_NAPPER: this.drawNapper(o.a, o.b, bubbles); break;
+          case DK_FIGHTER: this.drawFighter(o.a, o.b, o.c, bubbles, t); break;
+          case DK_AGENT: this.drawAgentAt(o.a, o.b, o.c, bubbles); break;
+          case DK_WALKER: this.drawWalker(o.a, o.b, o.c, t); break;
+          case DK_BUSSTOP: this.drawBusStop(o.a); break;
+          case DK_BUS: this.drawBus(o.a, t); break;
+          case DK_GUARD: this.drawGuard(o.a, t); break;
+        }
+      }
 
       // roofs (light glass — the desks stay visible underneath, batched without save/restore).
       // A host's canopy retracts when it goes offline and redeploys on reconnect,
@@ -3161,19 +3258,9 @@
       ctx.save(); ctx.translate(Math.round(bus.x), Math.round(bus.y));
       const L = -34, T0 = -22, w = 68, h = 26;
 
-      // Pulsing plasma engine exhaust plume
+      // Pulsing plasma engine exhaust plume (pre-baked sprite, stretched to the pulse)
       const thrusterPulse = 10 + Math.sin(t * 25) * 4;
-      const grad = ctx.createLinearGradient(L - thrusterPulse, T0 + h / 2, L, T0 + h / 2);
-      grad.addColorStop(0, 'transparent');
-      grad.addColorStop(0.5, 'rgba(0, 229, 255, 0.45)');
-      grad.addColorStop(1, '#ffffff');
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(L, T0 + h / 2 - 6);
-      ctx.lineTo(L - thrusterPulse, T0 + h / 2);
-      ctx.lineTo(L, T0 + h / 2 + 6);
-      ctx.closePath();
-      ctx.fill();
+      ctx.drawImage(this.busPlume, L - thrusterPulse, T0 + h / 2 - 6, thrusterPulse, 12);
 
       // Anti-gravity repulsor field glow underneath
       ctx.fillStyle = 'rgba(0, 229, 255, 0.25)';

@@ -37,7 +37,7 @@ JSON-validated, so a broken file can never be saved.
 | `host` | bind address | `0.0.0.0` | **restart** |
 | `token` | string | — | live (hot-reloaded) |
 | `tls` | boolean | `true` | **restart** |
-| `cert` / `key` | path | `.certs/cert.pem` / `.certs/key.pem` | **restart** |
+| `cert` / `key` | path | `.certs/cert.pem` / `.certs/key.pem` (**relative → the config file's directory**) | **restart** |
 | `cmd` | string | `pi` (or `PI_CMD`) | immediate (per-host default command) |
 | `cmdPresets` | array | pi · pi-bolt · gemini · bash · claude | live (the **+New** modal's icon chips) |
 | `pollMs` | ms | `5000` (clamped 1000–60000) | **restart** |
@@ -97,20 +97,24 @@ Each host is `{ "name": …, "ssh"?: …, "cmd"?: …, "enabled"?: false }`.
 | `PC_TOKEN` | access token (empty = auth disabled, dev mode) |
 | `PC_TLS` | only the literal value `false` disables TLS (anything else = https) |
 | `PI_CMD` | legacy alias of the top-level config `cmd` — command started in new sessions (default `pi`); the config `cmd` takes precedence. The same value is exposed as the `pi` field in `/api/sessions` (legacy name) |
-| `PC_CONFIG_FILE` | config file path (default `./config.json`) |
+| `PC_CONFIG_FILE` | config file path (default `./config.json` — the directory you start it in — else `<install>/config.json`) |
 
 ## Running & daemonizing
 
-- The server reads `config.json` from the **directory you start it in** (override
-  with `PC_CONFIG_FILE`) — so with a global install, run `tmux-webhub` from the
-  directory where you put the config file.
+- The server reads `config.json` from `$PC_CONFIG_FILE` if set, else the
+  **directory you start it in**, else the install directory — so with a global
+  install, run `tmux-webhub` from the directory where you put the config file.
+- Relative `cert`/`key` paths resolve against the **config file's** directory
+  (a git checkout keeps them next to `server.js`; a global install never writes
+  into the root-owned package dir).
 - Stop: `Ctrl+C`, or `pkill -f 'node server.js'`.
 - Restart with new server settings: stop, edit `config.json` (or the ⚙ editor),
   start again. Server settings are read at startup; the host list (incl. per-host
   `cmd`) is live-reloaded.
 - Keep it alive without a terminal — the easy way is the wizard, which detects
   your install, creates the config (generated token, cert paths pinned to the
-  config dir) and writes a correct systemd **user** unit pointing at it:
+  config dir, a `localhost` host so the dashboard is not empty) and writes a
+  correct systemd **user** unit pointing at it:
   ```sh
   tmux-webhub setup          # --dry-run previews, --yes is non-interactive
   ```

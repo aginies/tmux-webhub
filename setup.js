@@ -155,9 +155,9 @@ Restart=on-failure
 RestartSec=2
 # Only signal the node process on stop/restart. The default (control-group)
 # would SIGTERM everything in the unit's cgroup — including the tmux server
-# daemon, which is started by the first `tmux attach-session` the service
+# daemon, which is started by the first \`tmux attach-session\` the service
 # spawns and detaches but stays in this cgroup. That kills ALL tmux sessions
-# on the host every restart. `mixed` is not enough: it still SIGKILLs the
+# on the host every restart. \`mixed\` is not enough: it still SIGKILLs the
 # rest of the cgroup.
 KillMode=process
 
@@ -238,6 +238,10 @@ async function runSetup(opts) {
     cfg.cert = path.join(configDir, '.certs', 'cert.pem');
     cfg.key = path.join(configDir, '.certs', 'key.pem');
     if (!(typeof cfg.token === 'string' && cfg.token)) cfg.token = crypto.randomBytes(32).toString('hex');
+    // An empty host list renders an empty dashboard (parseHosts → []), which right after
+    // an install reads as "broken". Seed the obvious one — this machine — and leave the
+    // rest to ⚙ → Hosts (live-reloaded, add/edit/remove).
+    if (!Array.isArray(cfg.hosts) || cfg.hosts.length === 0) cfg.hosts = [{ name: 'localhost' }];
     token = cfg.token;
     configText = JSON.stringify(cfg, null, 2);
   }
@@ -264,9 +268,14 @@ async function runSetup(opts) {
   if (hasSystemd) console.log(`  unit    : ${UNIT_PATH}  ${willWriteUnit ? (unitExists ? '(exists — will update)' : '(will create)') : '(exists — will keep)'}`);
   else console.log(`  unit    : skipped (no user systemd${opts.noSystemd ? ' — --no-systemd' : ''})`);
 
+  // The stable link exists to survive an npm prefix change; when the install ALREADY
+  // is that path (npm --prefix ~/.local, the conventional user prefix) linking it to
+  // itself would unlink the bin shim and leave a self-referential symlink behind.
+  const linkMakesSense = path.resolve(inst.argv1) !== path.resolve(STABLE_LINK);
+
   // Interactive decisions (skipped under --yes / --dry-run).
   if (!opts.dryRun && !opts.yes) {
-    if (inst.isNpmGlobal) {
+    if (inst.isNpmGlobal && linkMakesSense) {
       useStableLink = await yn(`Create a stable link at ${STABLE_LINK} (survives npm prefix changes)?`, false);
     }
     if (useStableLink) { exe = STABLE_LINK; args = []; }
@@ -310,7 +319,7 @@ async function runSetup(opts) {
   }
 
   // 2) optional stable link
-  if (useStableLink) {
+  if (useStableLink && linkMakesSense) {
     fs.mkdirSync(path.dirname(STABLE_LINK), { recursive: true });
     try { fs.unlinkSync(STABLE_LINK); } catch {}
     fs.symlinkSync(inst.real, STABLE_LINK);
@@ -438,4 +447,4 @@ async function main(sub, args) {
     process.exit(1);
   }
 }
-module.exports = { main };
+module.exports = { main, unitContent };
