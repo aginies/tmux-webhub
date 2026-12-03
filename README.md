@@ -32,6 +32,11 @@ running in them — pi, bash, a build, anything.
 - **Sessions appear by themselves** — every host is polled (default 5 s) and
   its tmux sessions show up grouped by host with a live activity indicator; a
   session started on any host appears on its own, nothing to sync.
+- **The list says what it is doing** — `⟳ listing…` next to the session list
+  while a poll is still waiting (plus the elapsed seconds once it drags), and
+  `⟳ contacting hosts…` while the server is still on its first pass. An empty
+  panel never stays silent: *listing hosts and tmux sessions…*, *server
+  unreachable — retrying…* or *no host in config.json*.
 - **Pick the network interface easily** — the bind field in ⚙ suggests
   `0.0.0.0` plus every real address of the server, so choosing the right
   interface is a click, not an `ip addr` hunt.
@@ -41,6 +46,11 @@ running in them — pi, bash, a build, anything.
 - **pi / pi-bolt activity** — the ⚡ says "doing something right now". For most
   programs it follows tmux output; for pi panes it reads pi's own state, so a
   settled pi is never shown as active just because its TUI redrew.
+- **The 🔔 says who is waiting for you** — it counts the sessions that are idle
+  and that you have not looked at, i.e. exactly the minions standing still in
+  Space view (a session that was already idle when you opened the page counts
+  too). Click it to filter the list to them; looking at one clears it, and it
+  comes back when that agent goes to work and settles again.
 - **Network readout** — the header shows live bandwidth usage (5 s average), or
   is off entirely.
 

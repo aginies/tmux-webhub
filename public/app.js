@@ -31,14 +31,16 @@ let hostSessionsLookup = null;
 // handler below it — ⎋ Pg↑ Pg↓ ⌨, the ✕ detach, the keys palette, refresh() — never binds).
 let lastHostsSnap = '';
 
-// "Needs you": a session that was working (activity true) and has since settled
-// (activity false) is awaiting your input. Derived client-side from the activity
-// boolean's transitions — no new server field, the activity contract is untouched.
-// A key is flagged the moment we observe active→settled and cleared when the agent
-// resumes (settled→active) or you attach to it. Latched (not transient) so the badge
-// survives the next poll; entries are pruned when the session disappears.
-const needsYou = new Set();      // keys (host:name) awaiting input
-const prevActivity = new Map();  // key → last observed activity boolean
+// "Needs you": a session that is idle right now and that you have not looked at since
+// it last worked. State-based (not transition-based) on purpose: a session that was
+// already idle when the page loaded counts too — that is exactly what a minion standing
+// still in Space view means, so the 🔔 count and the scene agree (it used to count only
+// active→settled transitions observed while the page was open, so 3 idle minions could
+// show "🔔 1"). Looking at a session (attaching, or a terminal open on it) acknowledges
+// it; real output after that re-arms it, so its next settle asks for you again.
+const needsYou = new Set();      // keys (host:name) idle and not yet looked at
+const needsYouAck = new Set();   // keys you have looked at since they last worked
+const needsYouArmed = new Set(); // keys we have observed idle since that acknowledgement
 let filterNeedsYou = false;      // list filtered to needs-you chips only
 
 const $ = (id) => document.getElementById(id);
@@ -433,7 +435,7 @@ function openTab(key, opts) {
   tabs.push(st);
   setupTabClose(st);
   activeTab = tabs.length - 1;
-  needsYou.delete(st.key); // you're looking at it now — it no longer "needs you"
+  markSeen(st.key); // you're looking at it now — it no longer "needs you"
   renderNeedsYouBadge();
   updateLocalBadge(findSession(st.key));
   // Town view: move the active-desk highlight (red outline) to the new tab now —
@@ -492,7 +494,7 @@ function switchTab(idx) {
   $('t-name').textContent = cur.name;
   const ss = findSession(cur.key);
   $('t-cwd').textContent = ss ? ss.cwd : '';
-  needsYou.delete(cur.key); // you're looking at it now — it no longer "needs you"
+  markSeen(cur.key); // you're looking at it now — it no longer "needs you"
   renderNeedsYouBadge();
   updateLocalBadge(ss);
   if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = cur.key; townView.needsRedraw = true; }
@@ -608,7 +610,7 @@ function attach(key, opts) {
     tabs.push(st1);
     setupTabClose(st1);
     activeTab = 1;
-    needsYou.delete(st1.key); // you're looking at it now — it no longer "needs you"
+    markSeen(st1.key); // you're looking at it now — it no longer "needs you"
     renderNeedsYouBadge();
     updateLocalBadge(s);
     if (hidden) setupBootReveal(st1, s); // +New boot flow works in tab mode too
@@ -648,7 +650,7 @@ function attach(key, opts) {
     $('t-cwd').textContent = s ? s.cwd : '';
     updateLocalBadge(s);
   }
-  needsYou.delete(key); // you're looking at it now — it no longer "needs you"
+  markSeen(key); // you're looking at it now — it no longer "needs you"
   renderNeedsYouBadge();
   syncTermButtons();
   renderChips();
@@ -752,7 +754,7 @@ function collapseTabsToActive() {
   $('t-name').textContent = s ? `${displayName(s)}  [${s.host}:${s.name}]` : st.key;
   $('t-cwd').textContent = s ? s.cwd : '';
   updateLocalBadge(s);
-  needsYou.delete(st.key);
+  markSeen(st.key);
   renderNeedsYouBadge();
   if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = st.key; townView.needsRedraw = true; }
   syncTermButtons();
@@ -1196,21 +1198,51 @@ $('rn-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') doRenam
 // mid-rebuild. Existing chips are updated by key (host+name); only added/removed
 // sessions and hosts create or remove DOM nodes.
 const FLASH_SVG = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M11 21h-1l1-7H7.5c-.86 0-.91-.28-.71-.61l.07-.12C8.48 10.94 10.42 7.54 13 3h1l-1 7h3.5c.49 0 .56.33.47.51l-.07.15C12.96 17.55 11 21 11 21z" fill="var(--amber)"/></svg>';
-// Derive the "needs you" set from activity transitions (runs every poll, before the
-// view renders, so List and Space both see a fresh set). We only flag a transition we
-// actually observed (active → settled); a session already idle on first load is
-// "parked", not "awaiting you", so it stays unflagged until it works and settles again.
+// Is a terminal open on this session right now? `active` is the legacy single terminal
+// AND the first one in tabs mode (it only becomes a tab when a second one is opened), so
+// all three places have to be checked — you are looking at the session in any of them.
+const isWatched = (key) => (!!active && active.key === key)
+  || tabs.some((t) => t.key === key)
+  || (!!splitActive && splitActive.key === key);
+// You are looking at this session now → it is acknowledged and no longer "needs you".
+// Dropping `armed` is what keeps the attach repaint from re-flagging it: tmux repaints
+// the whole pane on attach, which reads as "activity" for one activity window, and we
+// must not mistake our own look for the agent working again.
+function markSeen(key) {
+  needsYou.delete(key);
+  needsYouAck.add(key);
+  needsYouArmed.delete(key);
+}
+// Derive the "needs you" set from the session state (runs every poll, before the view
+// renders, so List and Space both see a fresh set): idle now + not acknowledged.
 function updateNeedsYou() {
   const seen = new Set();
-  for (const h of hosts) for (const s of h.sessions) {
-    const key = keyOf(h.name, s.name);
-    seen.add(key);
-    if (prevActivity.get(key) === true && !s.activity) needsYou.add(key);
-    if (s.activity) needsYou.delete(key); // resumed → no longer waiting on you
-    prevActivity.set(key, !!s.activity);
+  const blind = new Set(); // hosts we could not list this poll → keep their marks
+  for (const h of hosts) {
+    if (h.state === 'offline' || h.state === 'slow') blind.add(h.name);
+    for (const s of h.sessions || []) {
+      const key = keyOf(h.name, s.name);
+      seen.add(key);
+      if (isWatched(key)) { markSeen(key); continue; } // you're looking at it
+      if (s.activity) {
+        // working. If we saw it idle after the acknowledgement, this is work you have
+        // not seen → un-acknowledge, so its next settle asks for you again.
+        if (needsYouArmed.has(key)) { needsYouAck.delete(key); needsYouArmed.delete(key); }
+        needsYou.delete(key);
+      } else {
+        needsYouArmed.add(key);                            // idle for real
+        if (!needsYouAck.has(key)) needsYou.add(key);      // …and you haven't seen it yet
+      }
+    }
   }
-  for (const k of needsYou) if (!seen.has(k)) needsYou.delete(k);
-  for (const k of prevActivity.keys()) if (!seen.has(k)) prevActivity.delete(k);
+  // prune what no longer exists (a host that is merely offline keeps its marks, so a
+  // blip does not turn every idle session on that host back into "needs you")
+  for (const set of [needsYou, needsYouAck, needsYouArmed]) {
+    for (const k of set) {
+      if (seen.has(k)) continue;
+      if (!blind.has(k.slice(0, k.indexOf(':')))) set.delete(k);
+    }
+  }
   if (!needsYou.size && filterNeedsYou) filterNeedsYou = false; // nothing left to filter to
 }
 // Header badge: count of awaiting-input sessions; click toggles the list filter.
@@ -1221,14 +1253,16 @@ function renderNeedsYouBadge() {
   el.classList.toggle('off', n === 0);
   el.classList.toggle('on', filterNeedsYou);
   el.title = n
-    ? `${n} session${n > 1 ? 's' : ''} finished and are awaiting your input — click to ${filterNeedsYou ? 'show all' : 'filter the list'}`
-    : 'No session is awaiting your input';
+    ? `${n} session${n > 1 ? 's' : ''} idle and waiting for your input — click to ${filterNeedsYou ? 'show all' : 'filter the list'}`
+    : 'No session is waiting for your input';
 }
 function renderChips() {
   const box = $('hosts');
   hostSessionsLookup = new Map(hosts.map((h) => [h.name, h.sessions]));
   const groups = new Map();
-  for (const g of box.children) groups.set(g.dataset.host, g);
+  // the empty-state / "listing…" placeholder is a child of #hosts too — it has no
+  // dataset.host, so it must never be mistaken for a host group
+  for (const g of box.children) if (g.dataset.host) groups.set(g.dataset.host, g);
   const seen = new Set();
   hosts.forEach((h, i) => {
     seen.add(h.name);
@@ -1240,7 +1274,48 @@ function renderChips() {
   for (const [name, g] of groups) if (!seen.has(name)) g.remove();
   // "needs you" filter: hide non-needs-you chips (CSS) and their now-empty host groups
   box.classList.toggle('filtering', filterNeedsYou);
-  for (const g of box.children) g.style.display = filterNeedsYou && !g.querySelector('.chip.needs-you') ? 'none' : '';
+  for (const g of box.children) {
+    if (!g.dataset.host) continue; // the empty-state placeholder is never filtered
+    g.style.display = filterNeedsYou && !g.querySelector('.chip.needs-you') ? 'none' : '';
+  }
+  renderHostsEmpty();
+}
+
+// An empty panel used to be silent: "no host in config.json", "the first poll is
+// still running" and "the server is gone" all rendered as the same blank strip.
+// (A host that is merely down keeps its group with an offline badge — not this.)
+function renderHostsEmpty() {
+  const box = $('hosts');
+  const p = $('hosts-empty');
+  let text = '', spin = false;
+  if (hosts.length) text = '';
+  else if (firstLoad || scanServerPolling) { text = 'listing hosts and tmux sessions…'; spin = true; }
+  else if (netFails) text = 'server unreachable — retrying…';
+  else if (configError) text = `config.json unreadable (${configError}) — no host to list`;
+  else text = 'no host in config.json — ⚙ opens it';
+  if (!text) { if (p) p.remove(); return; }
+  let el = p;
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'hosts-empty';
+    el.className = 'hosts-empty';
+  }
+  if (el.dataset.text !== text) { // rebuild only when the wording changes (spinner animates in CSS)
+    el.dataset.text = text;
+    const kids = [];
+    if (spin) {
+      const sp = document.createElement('span');
+      sp.className = 'sp';
+      sp.setAttribute('aria-hidden', 'true');
+      kids.push(sp);
+    }
+    const tx = document.createElement('span');
+    tx.textContent = text;
+    kids.push(tx);
+    el.textContent = ''; // (not replaceChildren: the vm DOM stub in test/ has no such method)
+    el.append(...kids);
+  }
+  if (el.parentElement !== box) box.insertBefore(el, box.firstChild);
 }
 
 function syncGroupHead(g, h, idx) {
@@ -1404,6 +1479,63 @@ function setConnBanner(msg) {
   el.textContent = msg;
   el.style.display = 'block';
 }
+// ---------- listing status: what the poll is doing ----------
+// Every poll re-lists every host's tmux sessions, and the panel just swaps under
+// the cursor. When a poll is slow (dead host's SSH timeout, loaded box) or when the
+// server's own first poll is still contacting hosts, say so next to the list.
+// A fast local poll (tens of ms) must stay invisible: the label only appears once
+// the request has been in flight for SCAN_BUSY_MS, so nothing strobes every 5 s.
+const SCAN_BUSY_MS = 250;
+let scanT0 = 0;                 // start of the in-flight /api/sessions request
+let scanBusyTimer = null;       // delayed reveal (no flash for a 30 ms round-trip)
+let scanTickTimer = null;       // 1 Hz: elapsed seconds on the label / auto-stop
+let scanServerPolling = false;  // last answer was a placeholder (first poll running)
+let configError = null;         // last reported config.json problem
+let scanLabel = '';
+function renderScan() {
+  const el = $('scan');
+  const ms = scanT0 ? Date.now() - scanT0 : 0;
+  let label = '', wait = false, title = '';
+  if (scanServerPolling) {
+    wait = true;
+    label = 'contacting hosts…';
+    title = 'The server is still listing its first batch — hosts appear as they answer (a dead host costs its SSH timeout)';
+  } else if (ms >= SCAN_BUSY_MS) {
+    const s = Math.floor(ms / 1000);
+    label = s >= 2 ? `listing… ${s}s` : 'listing…';
+    title = `Listing hosts and tmux sessions — one /api/sessions request every ${Math.round(pollMs / 1000)} s`
+      + (s >= 2 ? ' · slow to answer (a dead host costs its SSH timeout)' : '');
+  }
+  el.hidden = !label;
+  el.classList.toggle('wait', !!label && wait);
+  if (!label) { el.textContent = ''; el.title = ''; scanLabel = ''; return; }
+  el.title = title;
+  if (label !== scanLabel) { // the spinner is CSS; only the wording needs a rebuild
+    scanLabel = label;
+    const sp = document.createElement('span');
+    sp.className = 'sp';
+    sp.setAttribute('aria-hidden', 'true');
+    const tx = document.createElement('span');
+    tx.textContent = label;
+    el.textContent = '';
+    el.append(sp, tx);
+  }
+}
+function scanTick() {
+  if (!scanT0 && !scanServerPolling) { clearInterval(scanTickTimer); scanTickTimer = null; }
+  renderScan();
+}
+function scanStart() {
+  scanT0 = Date.now();
+  if (scanBusyTimer) clearTimeout(scanBusyTimer);
+  scanBusyTimer = setTimeout(renderScan, SCAN_BUSY_MS);
+  if (!scanTickTimer) scanTickTimer = setInterval(scanTick, 1000);
+}
+function scanEnd() { // the request came back (or failed): stop counting
+  scanT0 = 0;
+  if (scanBusyTimer) { clearTimeout(scanBusyTimer); scanBusyTimer = null; }
+  renderScan();
+}
 function fmtBytes(b) {
   if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
   if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
@@ -1425,6 +1557,7 @@ async function refresh() {
   refreshTimer = null;
   if (refreshing) return; // one already in flight; it reschedules on completion
   refreshing = true;
+  scanStart();
   if (firstLoad) {
     setConnBanner('Loading sessions…');
     if (!firstLoadTimer) firstLoadTimer = setTimeout(() => {
@@ -1435,6 +1568,7 @@ async function refresh() {
     const r = await fetch('/api/sessions');
     const d = await r.json();
     netFails = 0;
+    configError = d.configError || null;
     if (Number.isFinite(d.pollMs) && d.pollMs > 0) pollMs = d.pollMs;
     if (typeof d.pi === 'string' && d.pi) defaultCmd = d.pi;
     // the preset list can change with config.json — re-render only when it differs
@@ -1462,13 +1596,17 @@ async function refresh() {
     // relies on it being populated even when the list isn't shown)
     populateHostSelect();
     if (d.polling) {
-      // the server's first (capped) poll is still running: keep the status banner —
-      // the data is a placeholder (possibly empty), the next poll brings the real list
+      // the server's first (capped) poll is still running: keep the status banner AND
+      // the header label — the data is a placeholder (possibly empty), the next poll
+      // brings the real list
+      scanServerPolling = true;
       setConnBanner('Still loading — contacting hosts (the first poll can take a few seconds)…');
     } else {
+      scanServerPolling = false;
       firstLoadStatus(null);
       setConnBanner(d.configError ? `⚠ config.json unreadable (${d.configError}) — showing last good host list` : null);
     }
+    renderScan();
     if (active) {
       const s = findSession(active.key);
       if (s) updateLocalBadge(s);
@@ -1490,6 +1628,8 @@ async function refresh() {
     }
   } finally {
     refreshing = false;
+    scanEnd();
+    renderHostsEmpty(); // first load / unreachable / no host configured
   }
   // the chips/badges are the only consumers of this poll in list view; in town
   // view the scene needs it too, so a hidden panel (Ctrl+B) doesn't stop it there
@@ -1605,6 +1745,23 @@ function setCrew(mode) {
   if (townView) townView.needsRedraw = true; // reduced-motion: force one redraw
 }
 setCrew(localStorage.getItem('pc.crew') || 'minions');
+// The 🔔 needs-you badge changes parent with the view: in List view it is a
+// header button beside the session chips, in Space view it joins the map-control
+// column (bottom-left). Parked in the floating header's top-left corner it sat on
+// top of the Orbital Sessions manifest — the drawn host/session list — and on
+// narrower windows it covered the manifest's first rows (measured at 900x600:
+// manifest starts at x=49, badge spans x=12..58).
+function placeNeedsYou(inTown) {
+  const el = $('needs-you');
+  const host = inTown ? $('town-ctl') : $('header');
+  if (!el || !host || el.parentElement === host) return;
+  if (inTown) {
+    host.insertBefore(el, host.firstElementChild); // first = top; bottom-anchored column ⇒ no jump
+  } else {
+    const sp = host.querySelector('.spacer');
+    if (sp) host.insertBefore(el, sp); else host.appendChild(el);
+  }
+}
 function setView(v) {
   if (v === 'town' && !townView) v = 'list'; // no art bundle → list only
   // The town floating window carries inline left/top/width/height from
@@ -1623,6 +1780,7 @@ function setView(v) {
   view = v;
   localStorage.setItem('pc.view', v);
   document.body.classList.toggle('view-town', v === 'town');
+  placeNeedsYou(v === 'town');
   // a session attached in List view keeps its floating window when Space view
   // takes over — attach() only adds the class when the town view is already up,
   // so without this the window would vanish on the switch (the CSS that shows

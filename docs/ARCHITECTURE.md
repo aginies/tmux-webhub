@@ -139,18 +139,45 @@ window over the town canvas.
   `pollMs` (in-flight deduped) and diffs the result against the previous
   snapshot. The diff drives everything: the chip list, `townView.update()`,
   the needs-you badge, and toasts for new/gone sessions.
+- **Listing status.** The panel is re-listed on every poll and, because the
+  server answers from its cache, that is normally a few milliseconds of
+  invisible work. When it is not, the header says so in `#scan` (List view
+  only): `⟳ listing…` once a request has been in flight for 250 ms (then
+  `listing… 4s`), and `⟳ contacting hosts…` while the last answer was a
+  `polling: true` placeholder — the server's first poll is still contacting
+  hosts, so the list on screen is incomplete. The 250 ms delay is what keeps a
+  fast poll from strobing the label every 5 s; a slow host is not the cause
+  (its refresh runs in the server's background), a degraded link is. An empty
+  panel is explained too (`renderHostsEmpty()`): `listing hosts and tmux
+  sessions…` while the first poll runs or the server is unreachable, else
+  `no host in config.json`. A host that is merely down keeps its group with an
+  offline badge, so it never reaches that placeholder.
 - **Tab model.** `tabs` is an array of tab objects `{ key: 'host:name', host,
   name, term, ws, … }`, indexed by `activeTab`. Tabs are a progressive
   enhancement (off by default, `pc.tabs` in localStorage): each tab owns its
   own xterm instance and WS connection; switching swaps the terminal's DOM
   node, and closing a tab kills only the pty bridge (the tmux session
   survives).
-- **needs-you.** `needsYou` is a `Set` of `'host:name'` keys derived in
-  `refresh()`: a session that was active in the previous poll and is no longer
-  active (output stopped → probably waiting for input) is added; it is removed
-  when the session resumes, when the user looks at it (attach), or when it
-  disappears from the poll. The header badge toggles a list filter; from Space
-  view it switches to List with the filter on.
+- **needs-you.** `needsYou` is a `Set` of `'host:name'` keys recomputed on every
+  poll from the session **state**, not from activity transitions: a session that
+  is idle now (no output within the activity window, or `piActive()` false) and
+  that you have not looked at is flagged. State-based so the badge and the scene
+  agree — a session that was already idle when the page loaded is flagged too,
+  which is what a minion standing still in Space view means (the old
+  transition-based derive only counted active→settled *observed while the page
+  was open*, so three idle minions could display "🔔 1"). Looking at a session
+  acknowledges it (`markSeen()`: attach, or any terminal open on it — `active`,
+  a `tabs` entry, or the split pane) and clears the flag; `needsYouArmed`
+  records "we have seen it idle *after* that acknowledgement", which is what
+  lets real output re-arm it while keeping the attach repaint (tmux repaints the
+  whole pane, which reads as activity for one window) from re-flagging the
+  session you just opened. Marks of a host that is offline/slow are kept, so a
+  blip does not turn every idle session on it back into "needs you". The badge
+  toggles a list filter; from Space view it switches to List with the filter on.
+  It is a header button in List view and `placeNeedsYou()` moves it into the
+  map-control column in Space view — the floating header's top-left corner is
+  where the Orbital Sessions manifest (the drawn host/session list) is painted,
+  and on narrower windows the badge covered its first rows.
 - **bootReveal.** After creating a session from the +New modal, the terminal
   window stays hidden until the new session appears in a poll *and* the
   terminal has rendered content; an 8 s timeout reveals it anyway, so a slow

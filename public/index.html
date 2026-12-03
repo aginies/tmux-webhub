@@ -75,7 +75,8 @@
   }
   input:focus, select:focus { border-color: var(--accent); }
   header button { padding: 3px 9px; font-size: 12.5px; }
-  /* "needs you" badge: count of sessions that settled after working (awaiting input). Click filters the list. */
+  /* "needs you" badge: count of sessions that settled after working (awaiting input). Click filters the list.
+     List view: a header button. Space view: placeNeedsYou() moves it into the map-control column. */
   #needs-you { color: var(--amber); border-color: rgba(240,196,83,.5); background: rgba(240,196,83,.10); }
   #needs-you.off { display: none; }
   #needs-you.on { background: var(--amber); color: #1a1a1a; font-weight: 700; }
@@ -99,6 +100,23 @@
   #term-ctl button:not(#btn-keys) { display: none; }
   #term-ctl button { padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
   .net { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* listing status (List view): the panel re-lists every host's tmux sessions on each
+     poll. Say what the dashboard is doing while a poll waits on a slow/dead host or
+     while the server's first poll is still contacting hosts — an unchanging panel
+     otherwise reads as "frozen" or, when empty, as "nothing here". */
+  #scan {
+    display: inline-flex; align-items: center; gap: 5px;
+    color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  #scan[hidden] { display: none; }
+  #scan.wait { color: var(--amber); }
+  #scan .sp {
+    width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto;
+    border: 1.5px solid currentColor; border-top-color: transparent;
+    animation: scan-spin .9s linear infinite;
+  }
+  @keyframes scan-spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { #scan .sp { animation-duration: 3s; } }
   button:hover { background: var(--chip-hover); }
   /* a disabled control must LOOK disabled on every pointer type: a button that
      ignores clicks while looking live is the classic "the button doesn't work"
@@ -117,6 +135,14 @@
 
   /* display:contents → the host groups are direct flex items of the header and wrap with it */
   #hosts { display: contents; }
+  /* empty panel: say WHY it is empty (none configured / still being listed /
+     server unreachable) instead of leaving a blank strip */
+  .hosts-empty { display: inline-flex; align-items: center; gap: 6px; color: var(--dim); font-size: 12.5px; }
+  .hosts-empty .sp {
+    width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto;
+    border: 1.5px solid currentColor; border-top-color: transparent;
+    animation: scan-spin .9s linear infinite;
+  }
 
   .group {
     display: flex; flex-direction: row; align-items: center; gap: 6px;
@@ -228,6 +254,14 @@
     background: rgba(10, 15, 24, 0.94); border-color: rgba(0, 229, 255, 0.35);
   }
   #town-ctl #town-zall, #town-ctl #town-view-toggle { font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+  /* needs-you badge in Space view: it joins this column (placeNeedsYou() in
+     app.js moves it here) because its old spot — the top-left corner of the
+     floating header — is where the Orbital Sessions manifest is drawn, and on
+     narrower windows it covered the manifest's first rows. The column is
+     bottom-anchored and the badge goes first, so the ⌨/zoom buttons keep
+     their place whether the badge shows or not; width:auto keeps "🔔 12"
+     readable (the fixed 38 px is for glyph buttons). */
+  #town-ctl #needs-you { width: auto; min-width: 38px; padding: 0 6px; font-size: 15px; }
   #town-tip {
     position: fixed; z-index: 30; pointer-events: none;
     background: var(--panel-2, #151b29); border: 1px solid var(--border); border-radius: 6px;
@@ -255,6 +289,7 @@
   :root.theme-light body.view-town header { background: transparent; }
   :root.theme-contrast body.view-town header { background: transparent; }
   body.view-town #hosts,
+  body.view-town #scan,
   body.view-town #toggle-panel,
   body.view-town #unhide,
   body.view-town #new-session,
@@ -308,6 +343,7 @@
   @media (max-width: 640px) {
     body.view-town #termwin.attached { inset: 0 !important; width: 100% !important; height: 100% !important; border-radius: 0; border: 0; }
     #town-ctl button { width: 44px; height: 44px; } /* touch targets */
+    #town-ctl #needs-you { min-width: 44px; }
     body.view-town #termwin.attached #term-resize { display: none; } /* fullscreen sheet on phones: nothing to resize */
   }
   #conn {
@@ -618,6 +654,10 @@
   <button id="toggle-panel" title="Hide session panel">☰</button>
   <div id="hosts"></div>
   <button id="needs-you" class="off" title="Sessions awaiting your input">🔔</button>
+  <!-- after the badge: the label lands in the spacer's slack, so the host chips
+       and the 🔔 keep their place (only the right-hand cluster may re-wrap when
+       the header is already full, i.e. on a narrow window) -->
+  <span id="scan" hidden></span>
   <div class="spacer"></div>
   <span id="net" class="net" title="server bandwidth (5 s average)"></span>
   <button id="new-session" class="primary">+New</button>
