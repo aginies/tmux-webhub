@@ -454,7 +454,17 @@
         const tvt = ctl.querySelector('#town-view-toggle');
         if (tvt) tvt.addEventListener('click', () => { const vt = document.getElementById('view-toggle'); if (vt) vt.click(); });
         const tKeys = ctl.querySelector('#town-keys');
-        if (tKeys) tKeys.addEventListener('click', () => { const bk = document.getElementById('btn-keys'); if (bk) bk.click(); });
+        if (tKeys) tKeys.addEventListener('click', () => {
+          const bk = document.getElementById('btn-keys');
+          if (!bk) return;
+          // app.js disables #btn-keys until a terminal is attached (the palette
+          // sends keys to the selected session): say so instead of a dead click
+          if (bk.disabled) {
+            if (window.showToast) window.showToast('Attach a session first — the keys go to the selected terminal');
+            return;
+          }
+          bk.click();
+        });
         ctl.querySelector('#town-zin').addEventListener('click', () => this.zoomBy(1.5));
         ctl.querySelector('#town-zout').addEventListener('click', () => this.zoomBy(1 / 1.5));
         ctl.querySelector('#town-zall').addEventListener('click', () => this.fitCamera(false));

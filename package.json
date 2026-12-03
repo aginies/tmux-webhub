@@ -19,7 +19,7 @@
   ],
   "scripts": {
     "start": "node server.js",
-    "test": "node test/setup.js && node test/smoke.js && node test/tabs-toggle.js && node test/crew.js"
+    "test": "node test/setup.js && node test/smoke.js && node test/tabs-toggle.js && node test/crew.js && node test/listing.js && node test/needs-you.js"
   },
   "keywords": [
     "tmux",
