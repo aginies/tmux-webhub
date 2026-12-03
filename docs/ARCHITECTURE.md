@@ -162,7 +162,10 @@ window over the town canvas.
   localStorage) that sends keys via `tmux send-keys` server-side — for keys
   the on-screen keyboard can't produce. Two pages (special keys / full
   QWERTY); a modifier held for 2 s locks, so combos (C-c, M-x, S-a) can be
-  tapped.
+  tapped. It types into the *attached* terminal, so the ⌨ (header toolbar and
+  the Space view's map control) dims and names the reason until a session is
+  attached — a forwarded click that lands on the disabled `#btn-keys` used to
+  vanish silently.
 - **Themes.** `index.html` carries the CSS custom properties per theme; the
   per-theme xterm palettes live in `app.js` (single source of truth for both
   the main and split terminals). Space view forces the dark terminal skin.

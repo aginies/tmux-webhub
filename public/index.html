@@ -100,6 +100,10 @@
   #term-ctl button { padding: 3px 10px; font-size: 12.5px; white-space: nowrap; }
   .net { color: var(--dim); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
   button:hover { background: var(--chip-hover); }
+  /* a disabled control must LOOK disabled on every pointer type: a button that
+     ignores clicks while looking live is the classic "the button doesn't work"
+     report (touch had a dim rule, desktop had none) */
+  button:disabled, button:disabled:hover { opacity: .4; cursor: default; }
 
   #unhide {
     position: fixed; top: 8px; left: 8px; z-index: 20;
@@ -217,6 +221,12 @@
     box-shadow: 0 4px 14px rgba(0,0,0,.35);
   }
   #town-ctl button:hover { background: rgba(0, 229, 255, 0.15); border-color: rgba(0, 229, 255, 0.85); }
+  /* the map ⌨ forwards to #btn-keys, which needs an attached terminal: with none
+     it dims (and says why on hover) instead of glowing and doing nothing */
+  #town-ctl button[aria-disabled="true"], #town-ctl button[aria-disabled="true"]:hover {
+    opacity: .4; cursor: default;
+    background: rgba(10, 15, 24, 0.94); border-color: rgba(0, 229, 255, 0.35);
+  }
   #town-ctl #town-zall, #town-ctl #town-view-toggle { font-size: 10px; font-weight: 700; letter-spacing: .04em; }
   #town-tip {
     position: fixed; z-index: 30; pointer-events: none;
@@ -565,10 +575,9 @@
      iOS auto-zoom on focus */
   @media (pointer: coarse) {
     /* no physical keyboard on touch devices — the shortcut bar keeps its
-       phone buttons in every orientation (the base rule shows only ⌨)
-       and dims them while no session is attached (taps would no-op) */
+       phone buttons in every orientation (the base rule shows only ⌨); the
+       disabled/dim styling lives in the base sheet now, for every pointer */
     #term-ctl button:not(#btn-keys) { display: inline-flex; }
-    #term-ctl button:disabled { opacity: .35; }
     /* Town view hides the whole header bar — but on a phone the floating
        terminal still needs ⎋ Pg↑ Pg↓ ⌨, so keep them as a floating pill
        while a session is attached (body.attached is set by app.js). Parked

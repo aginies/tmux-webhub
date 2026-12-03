@@ -774,6 +774,16 @@ function syncTermButtons() {
   // letting taps silently do nothing (the classic "sometimes it doesn't work").
   const ready = !!(conn && conn.ws && conn.ws.readyState === WebSocket.OPEN);
   for (const id of ['btn-esc', 'btn-pgup', 'btn-pgdn', 'btn-keys']) $(id).disabled = !ready;
+  // The Space view's map ⌨ is only a forwarder to #btn-keys, so it must report the
+  // same state: without an attached terminal the palette has nowhere to send keys
+  // and the forwarded click is swallowed (it looked live and did nothing).
+  const tk = $('town-keys');
+  if (tk) {
+    tk.setAttribute('aria-disabled', ready ? 'false' : 'true');
+    tk.title = ready
+      ? 'Keys: special palette + virtual keyboard'
+      : 'Keys: attach a session first (click a desk or a session chip)';
+  }
   // drives the floating shortcut bar of the Town view on touch devices (CSS)
   document.body.classList.toggle('attached', !!conn);
 }
