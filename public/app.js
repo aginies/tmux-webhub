@@ -496,7 +496,10 @@ function switchTab(idx) {
   $('t-cwd').textContent = ss ? ss.cwd : '';
   markSeen(cur.key); // you're looking at it now — it no longer "needs you"
   renderNeedsYouBadge();
-  updateLocalBadge(ss);
+  // the survivor's session may already be gone from the poll payload (a refresh
+  // landed, or it was killed from another device): the strip/tab-bar updates below
+  // must still happen, so never let the badge tear down the switch
+  if (ss) updateLocalBadge(ss);
   if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = cur.key; townView.needsRedraw = true; }
   renderTabs();
   if (view === 'list') renderChips(); // move the selection ring to the new tab now
