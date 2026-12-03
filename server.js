@@ -22,7 +22,23 @@ if (_sub === 'setup' || _sub === 'uninstall') {
 }
 
 // ---------- config (single file: server settings + hosts) ----------
-const CONFIG_FILE = process.env.PC_CONFIG_FILE || path.join(__dirname, 'config.json');
+// Where the config lives, in order: PC_CONFIG_FILE, then ./config.json (what the docs
+// promise: "the directory you start it in"), then the install dir's config.json. The cwd
+// step is what makes a global npm install work — its __dirname is
+// /usr/lib/node_modules/tmux-webhub, where nobody puts a config — while a git checkout,
+// `node /path/to/server.js` and the tests (which always set PC_CONFIG_FILE) resolve
+// exactly as before.
+const CONFIG_FILE = (() => {
+  if (process.env.PC_CONFIG_FILE) return path.resolve(process.env.PC_CONFIG_FILE);
+  const local = path.resolve('config.json');
+  if (fs.existsSync(local)) return local;
+  return path.join(__dirname, 'config.json');
+})();
+// Relative cert/key paths are anchored on the CONFIG file's directory, not the install
+// directory: a global install is root-owned (its own .certs/ is not writable by the
+// user running it), while setup pins absolute paths anyway and a git checkout keeps
+// config.json next to server.js — so nothing that worked before moves.
+const CONFIG_DIR = path.dirname(CONFIG_FILE);
 // session-name rule — the SINGLE source of truth. There is no shared module (no build
 // step), so it MUST be mirrored verbatim in the client (public/app.js: NAME_RE, used
 // by both the rename and new-session modals) and in pitux (valid_name): a drift lets
@@ -119,8 +135,8 @@ function token() {
 // Read at startup (changing twoFA needs a restart); the SECRET itself is hot-reloadable. TOKEN is hot-reloadable too (see token()).
 const TWOFA = CONFIG.twoFA === 'required' || CONFIG.twoFA === 'optional' ? CONFIG.twoFA : null;
 const TLS = process.env.PC_TLS !== undefined ? process.env.PC_TLS !== 'false' : CONFIG.tls !== false;
-const CERT = path.resolve(__dirname, CONFIG.cert || '.certs/cert.pem');
-const KEY = path.resolve(__dirname, CONFIG.key || '.certs/key.pem');
+const CERT = path.resolve(CONFIG_DIR, CONFIG.cert || '.certs/cert.pem');
+const KEY = path.resolve(CONFIG_DIR, CONFIG.key || '.certs/key.pem');
 // Secure flag on cookies: only over TLS. Over plain http:// (tls:false dev mode) a
 // Secure cookie is never sent by the browser, so cookie auth would silently never
 // persist — drop it so dev auth keeps working without TLS.

@@ -5,7 +5,10 @@
 // Run with: node test/setup.js   (also invoked by `npm test`)
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const ROOT = path.join(__dirname, '..');
 // Regression guard: d817e32 shipped unescaped backticks inside unitContent()'s
@@ -67,4 +70,52 @@ test('unitContent() renders literal backticks in its comments', () => {
   });
   assert.ok(unit.includes('`tmux attach-session`'), 'literal `tmux attach-session` must appear in the unit comments');
   assert.ok(unit.includes('`mixed`'), 'literal `mixed` must appear in the unit comments');
+});
+
+// install.sh is the `curl … | sh` entry point documented in the README: a shell
+// syntax error there means the one-liner dies before doing anything at all.
+test('install.sh parses as POSIX sh', () => {
+  const r = spawnSync('sh', ['-n', path.join(ROOT, 'install.sh')], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('install.sh --help works when piped (under curl | sh, $0 is "sh")', () => {
+  // Piping means there is no file to sed the help out of — it has to be embedded.
+  const script = fs.readFileSync(path.join(ROOT, 'install.sh'), 'utf8');
+  const r = spawnSync('sh', ['-s', '--', '--help'], { input: script, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /--no-setup/, 'help must list the options');
+});
+
+test('install.sh rejects an unknown option instead of guessing', () => {
+  const r = spawnSync('sh', [path.join(ROOT, 'install.sh'), '--nope'], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unknown option/);
+});
+
+// An install that ends with `"hosts": []` renders an empty dashboard, i.e. it looks
+// broken the first time you open it. Fresh configs must seed this machine; an existing
+// host list must never be touched.
+test('setup seeds a localhost host in a fresh config', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twh-setup-'));
+  // cwd + HOME are the test's own: setup looks for a config to migrate in cwd, in
+  // the installed unit and in ~/.tmux-webhub — the repo checkout has one, and
+  // migrating it would make this test assert the developer's hosts.
+  try {
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'server.js'), 'setup', '--no-systemd', '--dry-run', '--config-dir', dir], { encoding: 'utf8', cwd: dir, env: { ...process.env, HOME: dir } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /"hosts": \[/, 'the written config must carry a host list');
+    assert.match(r.stdout, /"name": "localhost"/, 'a fresh config seeds this machine');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('setup keeps the host list of an existing config', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twh-setup-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ token: 'x'.repeat(64), hosts: [{ name: 'station2', ssh: 'u@host' }] }));
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'server.js'), 'setup', '--no-systemd', '--dry-run', '--force', '--config-dir', dir], { encoding: 'utf8', cwd: dir, env: { ...process.env, HOME: dir } });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /station2/, 'existing hosts survive a re-run');
+    assert.ok(!/"name": "localhost"/.test(r.stdout), 'no localhost is injected next to real hosts');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

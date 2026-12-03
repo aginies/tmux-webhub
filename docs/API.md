@@ -303,7 +303,7 @@ Response: `{"addresses": ["192.168.1.10", …]}`
 GET /api/version
 ```
 
-Response: `{"version": "0.2.4"}`
+Response: `{"version": "0.2.5"}`
 
 ## Logout
 

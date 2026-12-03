@@ -89,13 +89,55 @@ The scene honours `prefers-reduced-motion` — it stills when the OS asks for it
 
 ## Install
 
-> **Shortcut:** once the package is installed, run **`tmux-webhub setup`** — it
-> creates `~/.tmux-webhub/config.json` (generated token, cert paths pinned
-> there), writes a correct systemd **user** unit pointing at your install, enables
-> it (+ optional linger), and prints the URL + token. Re-run it any time to
-> regenerate the unit (`--dry-run` previews, `--yes` is non-interactive); on an
-> existing install it **migrates** your current config (token/hosts/2FA/cert)
-> rather than resetting it. The steps below are the manual equivalent.
+**Prereqs:** `node` ≥ 20, `tmux`, and `openssl` for the self-signed TLS cert.
+On **Linux** `node-pty` is compiled from source (upstream ships prebuilt binaries
+for macOS and Windows only), so the install also needs a toolchain: `python3`,
+`make`, a C++ compiler and your node's headers — Debian/Ubuntu
+`sudo apt install build-essential python3`, openSUSE
+`sudo zypper in gcc-c++ make python3 nodejs-devel`.
+
+### Quick install (one command)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aginies/tmux-webhub/master/install.sh | sh
+```
+
+It checks the prerequisites, installs the npm package (falling back to
+`~/.npm-global` when the global prefix is not writable, instead of telling you
+to sudo the whole script) and runs `tmux-webhub setup`, which:
+
+- creates `~/.tmux-webhub/config.json` with a generated token, the cert/key paths
+  pinned there and a `localhost` host (this machine) already in the list — add
+  remote hosts in ⚙ → *Hosts* (hot-reloaded) or in the file;
+- writes a correct systemd **user** unit for *this* install and enables it
+  (linger optional — needed to keep running after logout);
+- prints the URL and the token.
+
+Then open the URL it printed. Prefer to read a script before it runs as you?
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aginies/tmux-webhub/master/install.sh -o install.sh
+less install.sh && sh install.sh
+```
+
+And the same thing with no script at all, if you already have node + npm:
+
+```sh
+npm install -g tmux-webhub && tmux-webhub setup
+```
+
+`install.sh` ([in this repo](install.sh)) also accepts `--version <v>`,
+`--prefix <dir>`, `--no-setup`, `--yes` (non-interactive), `--no-systemd`,
+`--dry-run` and `--uninstall`.
+
+> **`tmux-webhub setup` on its own** (installed from a tarball or a git
+> checkout, or re-running it later): it creates `~/.tmux-webhub/config.json`
+> (generated token, cert paths pinned there), writes the systemd **user** unit
+> pointing at your install, enables it (+ optional linger), and prints the URL +
+> token. Re-run it any time to regenerate the unit (`--dry-run` previews,
+> `--yes` is non-interactive); on an existing install it **migrates** your
+> current config (token/hosts/2FA/cert) rather than resetting it. The numbered
+> steps below are the manual equivalent.
 
 ### 1. Install the server
 
@@ -107,22 +149,26 @@ Or from a git checkout:
 
 ```sh
 git clone https://github.com/aginies/tmux-webhub && cd tmux-webhub
-npm install   # builds node-pty (a native module — prebuilt on common platforms)
+npm install   # compiles node-pty (native; Linux needs python3 + make + a C++ compiler, see the prereqs)
 ```
 
 This installs the `tmux-webhub` server command and the `pitux` helper.
 
 ### 2. Create a config file
 
-The server reads `config.json` from the **directory you start it in** (override
-with the `PC_CONFIG_FILE` env var). So with a global install, run it from the
-directory where you put the config:
+The server looks for `config.json` in `$PC_CONFIG_FILE` if set, else in the
+**directory you start it in**, else next to `server.js` in the install. So with a
+global install, keep the config in its own directory and start it from there:
 
 ```sh
 mkdir -p ~/.tmux-webhub && cd ~/.tmux-webhub
-cp /usr/local/share/tmux-webhub/config.example.json ./config.json
+cp "$(npm root -g)/tmux-webhub/config.example.json" ./config.json
 # then edit: set a token, add your hosts
 ```
+
+Relative `cert` / `key` paths resolve against the config file's directory, so the
+self-signed cert lands in `~/.tmux-webhub/.certs/` (in a git checkout it stays
+next to `server.js`, unchanged).
 
 ### 3. Configure
 
@@ -151,11 +197,12 @@ Every field is documented in [docs/CONFIG.md](docs/CONFIG.md); a quick example:
 ### 4. Run it
 
 ```sh
-tmux-webhub        # or: node server.js   (from the config directory)
+tmux-webhub        # from the config directory; or: PC_CONFIG_FILE=~/.tmux-webhub/config.json tmux-webhub
 ```
 
-On first start a self-signed TLS cert is generated in `.certs/`; the browser
-shows a one-time "insecure connection" interstitial — accept it.
+On first start a self-signed TLS cert is generated in `.certs/` inside the config
+directory; the browser shows a one-time "insecure connection" interstitial —
+accept it.
 
 Then open **https://<host>:8787** in a browser and enter the token from
 `config.json`. The cookie keeps you logged in for 30 days; ⚙ → *Log out* to sign
@@ -172,8 +219,6 @@ model — TLS, cookies, CSRF, rate limiting — is in
 [docs/SECURITY.md](docs/SECURITY.md).
 
 ![2FA QR code enrollment](images/2fa_qr.png)
-
-**Prereqs:** `node` (with `node-pty` built), `tmux`, `openssl`.
 
 ## Create a session
 
