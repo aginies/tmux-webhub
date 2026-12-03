@@ -372,7 +372,11 @@
   #winbar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
   .win { padding: 1px 8px; border-radius: 4px; font-size: 11px; font-family: var(--font-mono); cursor: pointer; white-space: nowrap; color: var(--dim); background: transparent; border: 1px solid transparent; }
   .win:hover { background: var(--chip-hover, rgba(255,255,255,.06)); color: inherit; }
-  .win.active { background: var(--accent, #4a9eff); color: #fff; font-weight: 700; border-color: transparent; }
+  /* the active window is the one the pty is showing: SAME language as the tab bar
+     (panel-colored, bold, bordered), not a solid accent fill. The style guide keeps
+     solid accent for indicators, and a blue pill stacked directly under the grey
+     active tab read as two different selection languages one above the other. */
+  .win.active { background: var(--panel); border-color: var(--border); color: var(--text); font-weight: 700; }
   #t-detach { margin-left: auto; padding: 2px 9px; font-size: 12px; flex: 0 0 auto; }
   /* panel hidden: keep the session name clear of the fixed "☰ sessions" button */
   body.panel-hidden #termbar { padding-left: 116px; }
