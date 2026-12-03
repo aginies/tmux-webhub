@@ -761,11 +761,66 @@ function collapseTabsToActive() {
   renderChips();
 }
 
-// Termbar buttons that only make sense per view: split view is a List-view
-// feature (the Town floating window is too small for two panes — the ⤢ icon
-// is hidden there), fullscreen only makes sense in Town (List is already
-// full-area). Called from attach/detach/setView so the buttons track the view.
+// ---------- tmux windows: the strip above the terminal ----------
+// A session is not a window: an agent usually lives in one of several (run, build,
+// logs) and the only way to move used to be typing C-b n blind. The poll carries the
+// windows (config "windows"), this draws them and switches by index. Switching does
+// not reconnect: an attached client follows the session's ACTIVE window, so tmux
+// repaints the same pty onto the chosen window.
+let winBarSig = ''; // "key|i:name*" — skips redundant DOM work on every poll
+function renderWinBar() {
+  const bar = $('winbar');
+  const c = splitActive || currentConn();
+  const s = c ? findSession(c.key) : null;
+  const wins = s && Array.isArray(s.windows) ? s.windows : null;
+  $('t-new-win').style.display = wins ? '' : 'none';
+  // one window is not a choice: no strip at all (the ＋ in the header still lets you
+  // make a second one, and the strip appears on the next poll)
+  const show = !!(c && wins && wins.length > 1);
+  const sig = show ? 'W|' + c.key + '|' + wins.map((w) => w.i + ':' + w.name + (w.active ? '*' : '')).join(',') : '-';
+  if (sig === winBarSig) return;
+  winBarSig = sig;
+  if (!show) { bar.style.display = 'none'; bar.textContent = ''; return; }
+  bar.style.display = '';
+  bar.textContent = '';
+  for (const w of wins) {
+    const b = document.createElement('button');
+    b.className = 'win';
+    if (w.active) b.classList.add('active');
+    b.textContent = `${w.i}:${w.name || 'window'}`;
+    b.title = `tmux window ${w.i}: ${w.name}${w.active ? ' (current)' : ''}`;
+    b.onclick = () => selectWin(s, w.i);
+    bar.append(b);
+  }
+}
+async function selectWin(s, i) {
+  // optimistic: move the highlight now, tmux repaints the terminal in the same trip
+  if (Array.isArray(s.windows)) for (const w of s.windows) w.active = w.i === i;
+  winBarSig = '';
+  renderWinBar();
+  const { ok, d } = await api(`/api/sessions/${encodeURIComponent(s.host)}/${encodeURIComponent(s.name)}/select-window`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ index: i }),
+  });
+  if (!ok) { showToast(d.error || 'could not switch window'); winBarSig = ''; refresh(); }
+}
+async function newWindow() {
+  const c = splitActive || currentConn();
+  const s = c && findSession(c.key);
+  if (!s) return;
+  const { ok, d } = await api(`/api/sessions/${encodeURIComponent(s.host)}/${encodeURIComponent(s.name)}/windows`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  });
+  if (!ok) { showToast(d.error || 'could not create a window'); return; }
+  showToast(`new window in ${displayName(s)}${d.index != null ? ' (window ' + d.index + ')' : ''}`);
+  winBarSig = '';
+  await refresh(); // the poll returns the new window (the host cache was invalidated)
+}
+
 function syncTermButtons() {
+  // Termbar buttons that only make sense per view: split view is a List-view
+  // feature (the Town floating window is too small for two panes — the ⤢ icon
+  // is hidden there), fullscreen only makes sense in Town (List is already
+  // full-area). Called from attach/detach/setView so the buttons track the view.
   const inTown = view === 'town' && !!townView;
   const conn = currentConn();
   // split view stays exclusive to the non-tab attach: tabs are themselves a
@@ -788,6 +843,7 @@ function syncTermButtons() {
   }
   // drives the floating shortcut bar of the Town view on touch devices (CSS)
   document.body.classList.toggle('attached', !!conn);
+  renderWinBar(); // windows follow the focused pane (attach / tab switch / split / detach)
 }
 
 // The connection currently driving the terminal window: the non-tab `active`
@@ -1192,6 +1248,124 @@ $('rn-ok').onclick = doRename;
 rnBg.addEventListener('click', (e) => { if (e.target === rnBg) rnBg.classList.remove('open'); });
 $('rn-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') doRename(); });
 
+// ---------- scrollback peek (GET /api/sessions/:host/:name/capture) ----------
+// Reading a session used to mean attaching to it, which is a real `tmux attach`:
+// the pane is resized to the browser's window and the program repaints. So "did it
+// finish? what did it print?" could not be answered without disturbing the session.
+// The peek reads the pane's scrollback server-side (capture-pane, no pty, no tmux
+// client) and shows it in a plain <pre>. Attach is one button away when you really
+// mean to take over.
+let peekKey = null;
+let peekLines = 100; // grows by 200 per "← more" click, server clamps to 2000
+
+function peekTitle(s) {
+  return `${s.host}:${s.name}`;
+}
+
+function openPeek(key) {
+  const s = findSession(key);
+  if (!s) return;
+  peekKey = key;
+  peekLines = 100;
+  $('peek-title').textContent = `Peek — ${peekTitle(s)}`;
+  $('peek-meta').textContent = '';
+  $('peek-text').textContent = '';
+  $('peek-err').textContent = '';
+  $('peek-bg').classList.add('open');
+  loadPeek();
+}
+
+async function loadPeek() {
+  const s = findSession(peekKey);
+  if (!s) { $('peek-err').textContent = 'session is gone'; return; }
+  const key = peekKey;
+  $('peek-err').textContent = 'reading…';
+  const { ok, d } = await api(`/api/sessions/${encodeURIComponent(s.host)}/${encodeURIComponent(s.name)}/capture?lines=${peekLines}`);
+  if (peekKey !== key) return; // the modal was retargeted while this was in flight
+  if (!ok) { $('peek-err').textContent = d.error || 'failed'; return; }
+  $('peek-err').textContent = '';
+  const text = typeof d.text === 'string' ? d.text : '';
+  $('peek-text').textContent = text || '(pane is empty)';
+  // scroll to the bottom: the newest output is what you came for
+  const pre = $('peek-text');
+  pre.scrollTop = pre.scrollHeight;
+  const n = text ? text.split('\n').length : 0;
+  $('peek-meta').textContent = `last ${d.lines} lines · ${n} shown${d.lines >= 2000 ? ' · scrollback limit' : ''} · read-only`;
+}
+
+{
+  const peekBg = $('peek-bg');
+  const close = () => { peekBg.classList.remove('open'); peekKey = null; };
+  $('peek-close').onclick = close;
+  $('peek-refresh').onclick = () => loadPeek();
+  $('peek-more').onclick = () => { peekLines = Math.min(2000, peekLines + 200); loadPeek(); };
+  $('peek-attach').onclick = () => {
+    const key = peekKey;
+    close();
+    if (key) attach(key); // peek is read-only; this is the explicit "take over"
+  };
+  peekBg.addEventListener('click', (e) => { if (e.target === peekBg) close(); });
+}
+
+// ---------- kill session (DELETE /api/sessions/:host/:name) ----------
+// The dashboard could attach and rename but never kill: housekeeping meant typing
+// `tmux kill-session` in a shell. A confirm modal (not confirm()) for the same
+// reasons as rename — native dialogs are unreliable on phones — and because the
+// consequence needs spelling out: killing a session also drops every OTHER client
+// attached to it (their pty exits with 'session ended').
+let killKey = null;
+function openKill(key) {
+  const s = findSession(key);
+  if (!s) return;
+  killKey = key;
+  $('kill-err').textContent = '';
+  // otherAttached() subtracts our own live ws, so this is the number of viewers we
+  // are about to disconnect (0 = nobody but us, or nobody at all)
+  const others = otherAttached(s);
+  const what = $('kill-what');
+  what.textContent = ''; // textContent, never innerHTML — the name/cwd are user data
+  const line1 = document.createElement('div');
+  line1.append('Kill ');
+  const code = document.createElement('code');
+  code.textContent = displayName(s);
+  line1.append(code, ' on ');
+  const hostEl = document.createElement('code');
+  hostEl.textContent = s.host;
+  line1.append(hostEl, '?');
+  what.append(line1);
+  const line2 = document.createElement('div');
+  line2.className = 'warn';
+  line2.textContent = others > 0
+    ? `tmux kill-session — ${others} other client${others > 1 ? 's are' : ' is'} attached and will be disconnected. Unsaved work in the pane is lost.`
+    : 'tmux kill-session — unsaved work in the pane is lost.';
+  what.append(line2);
+  $('kill-bg').classList.add('open');
+  $('kill-cancel').focus(); // safe default: killing is destructive, never pre-focus the ✕
+}
+async function doKill() {
+  const s = findSession(killKey);
+  if (!s) { $('kill-bg').classList.remove('open'); return; }
+  const key = killKey;
+  $('kill-err').textContent = 'killing…';
+  const { ok, d } = await api(`/api/sessions/${encodeURIComponent(s.host)}/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
+  if (!ok) { $('kill-err').textContent = d.error || 'failed'; return; }
+  $('kill-bg').classList.remove('open');
+  // our own pty dies server-side; the terminal must not stay pointed at a dead session.
+  // Closing it here also closes legacy attach/tabs on it, which is what the user asked for.
+  if (active && active.key === key) detach();
+  for (const t of tabs.slice()) if (t.key === key) closeTab(tabs.indexOf(t));
+  if (splitActive && splitActive.key === key) closeSplitView();
+  dropSession(key); // optimistic: hide its chip/desk now, not on the next poll
+  renderChips();
+  showToast(`killed ${s.host}:${s.name}`);
+}
+{
+  const killBg = $('kill-bg');
+  $('kill-cancel').onclick = () => killBg.classList.remove('open');
+  $('kill-ok').onclick = doKill;
+  killBg.addEventListener('click', (e) => { if (e.target === killBg) killBg.classList.remove('open'); });
+}
+
 // ---------- rendering: one section per host (automatic, no manual grouping) ----------
 // Reconcile in place: a full rebuild every 5 s poll (any field change, e.g. one
 // session's activity flag, would trigger it) resets hover/scroll and can eat a click
@@ -1216,6 +1390,8 @@ function markSeen(key) {
 // Derive the "needs you" set from the session state (runs every poll, before the view
 // renders, so List and Space both see a fresh set): idle now + not acknowledged.
 function updateNeedsYou() {
+  // a session that is idle now and that you have not looked at is flagged
+  const before = new Set(needsYou); // diffed at the end: only NEW flags notify
   const seen = new Set();
   const blind = new Set(); // hosts we could not list this poll → keep their marks
   for (const h of hosts) {
@@ -1244,6 +1420,7 @@ function updateNeedsYou() {
     }
   }
   if (!needsYou.size && filterNeedsYou) filterNeedsYou = false; // nothing left to filter to
+  notifyNewNeeds(before, seen); // "an agent settled while you were elsewhere"
 }
 // Header badge: count of awaiting-input sessions; click toggles the list filter.
 function renderNeedsYouBadge() {
@@ -1256,6 +1433,149 @@ function renderNeedsYouBadge() {
     ? `${n} session${n > 1 ? 's' : ''} idle and waiting for your input — click to ${filterNeedsYou ? 'show all' : 'filter the list'}`
     : 'No session is waiting for your input';
 }
+// ---------- notifications: "a session settled, come look" ----------
+// The 🔔 badge is the best signal this dashboard has, and it is invisible when the
+// tab is in the background — which is precisely when a tmux dashboard earns its
+// keep (the agent keeps working while you do something else). This fires one
+// capped Notification per newly-idle session, only while the tab is hidden and
+// only after an explicit opt-in in ⚙ (the permission prompt needs a user gesture,
+// and a dashboard that pops notifications uninvited is worse than none).
+let notifyEnabled = localStorage.getItem('pc.notify') === '1';
+const NOTIFY_MAX_PER_POLL = 3;      // a fleet of settled agents must not storm the tray
+const NOTIFY_GAP_MS = 60000;        // per session: no re-notify within a minute
+const NOTIFY_BG_POLL_MS = 15000;    // background poll cadence while notifications are on
+const notifyLast = new Map();       // key → last notified (epoch ms), pruned with the sessions
+async function setNotify(on) {
+  const el = $('cfg-notify');
+  const off = (why) => {
+    notifyEnabled = false;
+    try { localStorage.setItem('pc.notify', '0'); } catch {}
+    if (el) el.checked = false;
+    if (why) showToast(why);
+  };
+  if (!on) { off(''); return; }
+  if (typeof Notification === 'undefined') { off('notifications are not available in this browser'); return; }
+  let perm = Notification.permission;
+  if (perm === 'default') {
+    // the change handler is a user gesture, so the prompt is allowed here
+    try { perm = await Notification.requestPermission(); } catch { perm = 'denied'; }
+  }
+  // denied (or dismissed → stays 'default') means we must not pretend it is on
+  if (perm !== 'granted') { off(perm === 'denied' ? 'notifications blocked — allow them in the site settings' : 'notifications not granted'); return; }
+  notifyEnabled = true;
+  try { localStorage.setItem('pc.notify', '1'); } catch {}
+  if (el) el.checked = true;
+  showToast('notifications on — you will be told when a session waits for input');
+}
+// Fire only for sessions that JUST became "needs you" (a set difference), so a
+// stable idle session never re-notifies on every poll.
+function notifyNewNeeds(before, seen) {
+  if (!notifyEnabled || !document.hidden) return; // the 🔔 is enough when you're here
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+  for (const k of notifyLast.keys()) if (!seen.has(k)) notifyLast.delete(k); // hygiene
+  const now = Date.now();
+  let sent = 0;
+  for (const key of needsYou) {
+    if (before.has(key)) continue;
+    const at = notifyLast.get(key) || 0;
+    if (now - at < NOTIFY_GAP_MS) continue;
+    if (sent >= NOTIFY_MAX_PER_POLL) break;
+    const s = findSession(key);
+    if (!s) continue;
+    notifyLast.set(key, now);
+    sent++;
+    try {
+      const n = new Notification(`${displayName(s)} — waiting for you`, {
+        body: `${s.host} · ${s.cwd || 'no cwd'}\nidle and ready for input`,
+        // tag collapses updates for the same session instead of stacking a tray full;
+        // the strings are all user data (name/cwd) — never interpreted as markup
+        tag: 'wh-' + key,
+        renotify: false,
+      });
+      n.onclick = () => { try { window.focus(); } catch {} if (findSession(key)) attach(key); n.close(); };
+    } catch { /* some platforms refuse the constructor — never break the poll */ }
+  }
+}
+
+// ---------- host visibility (👁): one switch for both views ----------
+// list used to have no way to get a quiet host out of the way short of editing
+// config.json, while Space view could already hide an office with the eye in its
+// ORBITAL SESSIONS manifest. Same intent, so same state: `hiddenHosts` lives on
+// TownView (which owns the `pc.hiddenHosts` key), and both views read and write
+// it through here. Hidden is a VIEW filter only — the host keeps polling and its
+// sessions stay reachable from Space view, so this can never lock you out.
+function hiddenHostsSet() {
+  if (townView) return townView.hiddenHosts; // the map is the owner (single source)
+  try { const a = JSON.parse(localStorage.getItem('pc.hiddenHosts') || '[]'); return new Set(Array.isArray(a) ? a : []); } catch { return new Set(); }
+}
+const isHostHidden = (name) => hiddenHostsSet().has(name);
+function setHostHidden(name, hidden) {
+  if (townView) { townView.setHostVisible(name, !hidden); return; }
+  // no art bundle (TownView missing): keep the same key so Space view agrees when it loads
+  const s = hiddenHostsSet();
+  if (hidden) s.add(name); else s.delete(name);
+  try { localStorage.setItem('pc.hiddenHosts', JSON.stringify([...s])); } catch {}
+}
+// Per-host row in the 👁 popup: the row itself is the toggle (a hidden row stays,
+// dimmed and struck through, exactly like the manifest).
+function renderHostVisList() {
+  const box = $('hv-rows');
+  if (!box) return;
+  box.textContent = '';
+  if (!hosts.length) {
+    const none = document.createElement('div');
+    none.className = 'hv-row off';
+    none.textContent = 'no host yet';
+    box.append(none);
+    return;
+  }
+  for (const h of hosts) {
+    const off = isHostHidden(h.name);
+    const b = document.createElement('button');
+    b.className = 'hv-row' + (off ? ' off' : '');
+    b.setAttribute('aria-pressed', off ? 'false' : 'true');
+    b.title = off ? `show ${h.name} in the views again` : `hide ${h.name} from the views (it keeps running and polling)`;
+    const eye = document.createElement('span');
+    eye.className = 'hv-eye';
+    eye.setAttribute('aria-hidden', 'true');
+    eye.textContent = '👁';
+    const nm = document.createElement('span');
+    nm.className = 'hv-name';
+    nm.textContent = h.name; // user data: textContent, never innerHTML
+    const st = document.createElement('span');
+    st.className = 'hv-state';
+    const n = (h.sessions || []).length;
+    st.textContent = h.enabled === false ? 'disabled'
+      : (h.state === 'ok' ? `${n} session${n === 1 ? '' : 's'}` : h.state);
+    b.append(eye, nm, st);
+    b.onclick = () => { setHostHidden(h.name, !off); refreshHostVis(); };
+    box.append(b);
+  }
+}
+// Re-apply the filter everywhere the visibility is visible: the popup rows, the
+// List chips, the empty-state hint, and (through setHostVisible) the map itself.
+function refreshHostVis() {
+  renderHostVisList();
+  renderChips();
+}
+const allHostsHidden = () => hosts.length > 0 && hosts.every((h) => isHostHidden(h.name));
+{
+  const hvBg = $('hv-bg');
+  const open = () => {
+    renderHostVisList();
+    hvBg.classList.add('open');
+  };
+  const close = () => hvBg.classList.remove('open');
+  $('hostvis').onclick = open;
+  $('hv-close').onclick = close;
+  $('hv-all').onclick = () => {
+    for (const h of hosts) setHostHidden(h.name, false);
+    refreshHostVis();
+    showToast('all hosts shown');
+  };
+  hvBg.addEventListener('click', (e) => { if (e.target === hvBg) close(); });
+}
+
 function renderChips() {
   const box = $('hosts');
   hostSessionsLookup = new Map(hosts.map((h) => [h.name, h.sessions]));
@@ -1274,9 +1594,24 @@ function renderChips() {
   for (const [name, g] of groups) if (!seen.has(name)) g.remove();
   // "needs you" filter: hide non-needs-you chips (CSS) and their now-empty host groups
   box.classList.toggle('filtering', filterNeedsYou);
+  const hidden = hiddenHostsSet();
+  // the 👁 dims nothing when every host is shown, and goes amber with a count in
+  // its tooltip when the list is filtered — a filter you forgot is a bug report
+  const nh = hosts.filter((h) => hidden.has(h.name)).length;
+  const hv = $('hostvis');
+  if (hv) {
+    hv.classList.toggle('filtered', nh > 0);
+    hv.title = nh
+      ? `${nh} of ${hosts.length} host${hosts.length > 1 ? 's' : ''} hidden from the views — click to show/hide them`
+      : 'Choose which hosts the views show (same eye as the Space view Orbital Sessions manifest)';
+  }
   for (const g of box.children) {
     if (!g.dataset.host) continue; // the empty-state placeholder is never filtered
-    g.style.display = filterNeedsYou && !g.querySelector('.chip.needs-you') ? 'none' : '';
+    // the 👁 popup hides a host from the list; the 🔔 filter hides a host with
+    // nothing awaiting you. Either reason is enough to drop the group.
+    const hide = hidden.has(g.dataset.host)
+      || (filterNeedsYou && !g.querySelector('.chip.needs-you'));
+    g.style.display = hide ? 'none' : '';
   }
   renderHostsEmpty();
 }
@@ -1288,7 +1623,7 @@ function renderHostsEmpty() {
   const box = $('hosts');
   const p = $('hosts-empty');
   let text = '', spin = false;
-  if (hosts.length) text = '';
+  if (hosts.length) text = allHostsHidden() ? 'all hosts are hidden — 👁 shows them again' : '';
   else if (firstLoad || scanServerPolling) { text = 'listing hosts and tmux sessions…'; spin = true; }
   else if (netFails) text = 'server unreachable — retrying…';
   else if (configError) text = `config.json unreadable (${configError}) — no host to list`;
@@ -1436,13 +1771,23 @@ function chipEl(s, hostState) {
   const nm = document.createElement('span');
   nm.className = 'cname'; nm.textContent = displayName(s);
   nm.title = chipTitle(s, hostState, others);
-  // action: ✎ rename (tmux rename-session)
+  // actions: 👁 peek (scrollback, read-only) · ✎ rename · ✕ kill
+  const pk = document.createElement('button');
+  pk.className = 'cact';
+  pk.textContent = '👁';
+  pk.title = 'peek at the last lines (read-only — does not attach or resize the pane)';
+  pk.onclick = (e) => { e.stopPropagation(); openPeek(key); };
   const rn = document.createElement('button');
-  rn.className = 'crename';
+  rn.className = 'cact';
   rn.textContent = '✎';
   rn.title = 'rename session';
   rn.onclick = (e) => { e.stopPropagation(); openRename(key); };
-  c.append(ind, nm, rn);
+  const kl = document.createElement('button');
+  kl.className = 'cact ckill';
+  kl.textContent = '✕';
+  kl.title = 'kill session (tmux kill-session)';
+  kl.onclick = (e) => { e.stopPropagation(); openKill(key); };
+  c.append(ind, nm, pk, rn, kl);
   c.onclick = () => {
     if (splitTerm && !splitActive) {
       attachSplit(key);
@@ -1612,6 +1957,7 @@ async function refresh() {
       if (s) updateLocalBadge(s);
       // if !s: session died, ws close handles the UI
     }
+    renderWinBar(); // windows move out-of-band too (a tmux keybinding, a script, C-b c)
   } catch {
     netFails++;
     if (firstLoad) {
@@ -1632,17 +1978,28 @@ async function refresh() {
     renderHostsEmpty(); // first load / unreachable / no host configured
   }
   // the chips/badges are the only consumers of this poll in list view; in town
-  // view the scene needs it too, so a hidden panel (Ctrl+B) doesn't stop it there
-  if (!document.hidden && !(document.body.classList.contains('panel-hidden') && view !== 'town')) refreshTimer = setTimeout(refresh, pollMs);
+  // view the scene needs it too, so a hidden panel (Ctrl+B) doesn't stop it there.
+  // With notifications on, a background tab KEEPS polling — an agent settling while
+  // you are in another tab is exactly what the notification is for — but at a
+  // gentler cadence so a forgotten tab is not a busy loop.
+  const panelPaused = document.body.classList.contains('panel-hidden') && view !== 'town';
+  const backgroundNotify = notifyEnabled && document.hidden;
+  if (backgroundNotify || (!panelPaused && !document.hidden)) {
+    refreshTimer = setTimeout(refresh, document.hidden ? Math.max(pollMs, NOTIFY_BG_POLL_MS) : pollMs);
+  }
 }
-// hidden tabs stop polling entirely (the browser only throttles them to ~1/s);
-// one immediate refresh when the tab comes back. A hidden tab must also not hold a
-// terminal WS open: the server polls all hosts while any WS is alive and would
-// stream the terminal to a tab nobody sees — detach on hide, reattach on show.
+// hidden tabs stop polling (the browser only throttles them to ~1/s); one immediate
+// refresh when the tab comes back. Exception: with notifications on the poll keeps
+// running while hidden (see the scheduler in refresh()) — that is the whole point.
+// A hidden tab must also not hold a terminal WS open: the server polls all hosts
+// while any WS is alive and would stream the terminal to a tab nobody sees —
+// detach on hide, reattach on show.
 let hiddenAttachKey = null;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (refreshTimer) { clearTimeout(refreshTimer); refreshTimer = null; }
+    // notifications want the background poll: restart it right away at the slow cadence
+    if (notifyEnabled && !refreshing) refreshTimer = setTimeout(refresh, Math.max(pollMs, NOTIFY_BG_POLL_MS));
     if (active) { hiddenAttachKey = active.key; detach(); }
   } else {
     if (!refreshTimer && !refreshing && (view === 'town' || !document.body.classList.contains('panel-hidden'))) {
@@ -1788,6 +2145,9 @@ function setView(v) {
   if (v === 'town' && active) $('termwin').classList.add('attached');
   $('view-toggle').textContent = v === 'town' ? 'List' : 'Space';
   if ($('town-view-toggle')) $('town-view-toggle').textContent = v === 'town' ? 'List' : 'Space';
+  // the 👁 lives in the List header only: Space view already has the eye in its
+  // ORBITAL SESSIONS manifest, and two switches for one state would just confuse
+  $('hostvis').style.display = v === 'town' ? 'none' : '';
   if (townView) {
     if (v === 'town') { const conn = currentConn(); townView.update(hosts, conn && conn.key); townView.start(); }
     else { townView.stop(); renderChips(); populateHostSelect(); }
@@ -2080,6 +2440,7 @@ function fillForm(cfg) {
   $('cfg-theme').value = getTheme();
   $('cfg-crew').value = (window.WhCrew && window.WhCrew.mode) || 'astronauts';
   $('cfg-tabs').checked = tabsEnabled;
+  $('cfg-notify').checked = notifyEnabled; // browser pref: the file has no opinion
   $('cfg-tls').checked = !!cfg.tls;
   toggleTlsPaths();
   $('cfg-cert').value = cfg.cert || '';
@@ -2198,6 +2559,9 @@ $('cfg-theme').addEventListener('change', () => setTheme($('cfg-theme').value));
 $('cfg-crew').addEventListener('change', () => setCrew($('cfg-crew').value));
 // Session tabs: browser-only pref — applies immediately, no server round-trip.
 $('cfg-tabs').addEventListener('change', () => setTabsEnabled($('cfg-tabs').checked));
+// Notifications: browser-only pref + a permission prompt (this change event is the
+// user gesture the prompt needs).
+$('cfg-notify').addEventListener('change', () => setNotify($('cfg-notify').checked));
 $('cfg-token-toggle').onclick = () => {
   const inp = $('cfg-token');
   const showing = inp.type === 'text';
@@ -2318,6 +2682,7 @@ function pageScroll(dir) { // dir: -1 = up, +1 = down
 $('btn-pgup').onclick = () => pageScroll(-1);
 $('btn-pgdn').onclick = () => pageScroll(1);
 $('t-detach').onclick = detach; // ✕ in the termbar — the only detach on phones (⎋ now sends Esc)
+$('t-new-win').onclick = newWindow; // ＋ in the termbar — tmux new-window in the attached session
 
 // ---------- key palette (⌨) ----------
 // floating panel of keys sent via tmux send-keys (server-side) — for keys the

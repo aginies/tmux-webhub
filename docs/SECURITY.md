@@ -79,7 +79,11 @@ token out of stranger hands, and assume a local-network attacker.**
   cwd is user-controllable (any directory name can be `cd`-ed into), so it must
   not reach `innerHTML` raw.
 - The send-keys palette is a server-side whitelist (`keyToArgv`): the client
-  only names a key, the server decides the exact `tmux` argv.
+  only names a key, the server decides the exact `tmux` argv. The same applies to
+  the newer session routes: `capture` takes only a clamped `lines` number,
+  `select-window` a bounded integer, and `windows` an optional name (tabs and
+  newlines rejected) — the session name is always the request path, pinned with
+  tmux's `=name:` exact-match syntax so `build` can never resolve `build-2`.
 
 ## Blast radius
 
