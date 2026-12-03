@@ -2,7 +2,8 @@
 
 Scope: `server.js` (the daemon) and the browser client under `public/`
 (`index.html`, `app.js`, `town.js`, `vendor/`). This is the "under the hood"
-detail; the feature overview is in the top-level [README.md](../README.md).
+detail; the feature overview is in the top-level [README.md](../README.md), the
+full feature list in [FEATURES.md](../FEATURES.md).
 
 ## The pieces
 

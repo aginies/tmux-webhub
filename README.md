@@ -11,120 +11,26 @@ running in them — pi, bash, a build, anything.
 
 ![tmux-webhub main dashboard](images/main.png)
 
-- **Space station view (default)** — every host is a starship office and every
-  session a desk with a live holographic projection of its output. Click the
-  projection to attach, the astronaut to rename, a building to zoom in;
-  wheel/pinch to zoom, drag to pan. Imperial guards stand at the entrances and
-  blink their visors on each poll, an EVA repair crew shuttles in to patch hulls, idle agents
-  take breaks, and a host that goes offline retracts its office canopy.
-- **Two-factor + token auth** — TLS by default; one access token gates the
-  page, the API and the WebSocket; optional TOTP two-factor (scan a QR at first
-  login) — from then on every login needs token + code, and wrong attempts are
-  rate-limited.
-- **Use it from a smartphone** — mobile layout, an on-screen virtual keyboard
-  (special keys + full QWERTY page, Shift/Ctrl/Alt with hold-to-lock) sent
-  through `tmux send-keys`, Esc / PgUp / PgDn buttons, two-finger scrollback.
-  No hardware keyboard needed.
-- **Add/remove hosts in the browser** — ⚙ → *Hosts*: "+ Add host", edit name /
-  `ssh` / `cmd`, toggle a host on/off, reorder, ✕ to remove. Local hosts and
-  remote ones over SSH (e.g. `aginies@192.168.1.50`) sit in one view; the list
-  is live-reloaded — no restart.
-- **Sessions appear by themselves** — every host is polled (default 5 s) and
-  its tmux sessions show up grouped by host with a live activity indicator; a
-  session started on any host appears on its own, nothing to sync.
-- **The list says what it is doing** — `⟳ listing…` next to the session list
-  while a poll is still waiting (plus the elapsed seconds once it drags), and
-  `⟳ contacting hosts…` while the server is still on its first pass. An empty
-  panel never stays silent: *listing hosts and tmux sessions…*, *server
-  unreachable — retrying…* or *no host in config.json*.
-- **Pick the network interface easily** — the bind field in ⚙ suggests
-  `0.0.0.0` plus every real address of the server, so choosing the right
-  interface is a click, not an `ip addr` hunt.
-- **Attach any session** — click a session in the list and you're in. Type,
-  resize, scroll the scrollback — it's a full terminal. Close the tab and the
-  session keeps running in tmux.
-- **pi / pi-bolt activity** — the ⚡ says "doing something right now". For most
-  programs it follows tmux output; for pi panes it reads pi's own state, so a
-  settled pi is never shown as active just because its TUI redrew.
-- **The 🔔 says who is waiting for you** — it counts the sessions that are idle
-  and that you have not looked at, i.e. exactly the minions standing still in
-  Space view (a session that was already idle when you opened the page counts
-  too). Click it to filter the list to them; looking at one clears it, and it
-  comes back when that agent goes to work and settles again.
-- **Notifications when you are elsewhere (⚙, default off)** — the 🔔 cannot reach
-  you in a background tab, so ⚙ → *Notify me when a session waits for input* asks
-  for the browser permission and then fires a desktop/phone notification for each
-  session that *just* settled (new arrivals only — a session that stays idle does
-  not nag; at most 3 per poll and one per minute per session). Clicking one brings
-  the tab back and attaches that session. Permissions need a user gesture, so it is
-  opt-in and never prompts on load. While it is on, the poll keeps running in a
-  background tab (at 15 s instead of 5 s) — that is what makes the notification
-  possible.
-- **Peek without attaching** — the 👁 on a session chip opens its scrollback
-  read-only (`tmux capture-pane`, 100 lines, **Refresh** / last-line toggle).
-  Attaching is a real `tmux attach-session`, which resizes the pane and forces a
-  TUI repaint, so peeking is the way to look at an agent you do not want to
-  disturb.
-- **Kill a session** — the ✕ on a chip asks first and names the other clients
-  currently attached (`tmux attach` from another machine, another browser tab) so
-  you know who you are hanging up on.
-- **tmux windows** — a session with more than one window gets a strip above the
-  terminal: one tab per window (`1:tmux 2:build …`), current one highlighted, click
-  to switch — no more typing `C-b n` blind. The **＋** in the terminal header adds a
-  window. Switching follows tmux itself, so an already-attached client just
-  repaints onto the chosen window. Turn the whole thing off with `"windows": false`
-  in `config.json` (the field then disappears from `/api/sessions` too).
-- **Network readout** — the header shows live bandwidth usage (5 s average), or
-  is off entirely.
+What you get, at a glance — full detail in **[FEATURES.md](FEATURES.md)**:
 
-## Space view (default)
-
-The main page is an interactive space station — the art is herdr-world's town,
-re-skinned (MIT, see [LICENSES/herdr-world-MIT.txt](LICENSES/herdr-world-MIT.txt)).
-One starship office per host, one desk per tmux session, laid out in rows that
-fill the viewport. The **List** button in the header switches to the plain
-session list; both show the same live data.
-
-- **Attach** — click a desk's holographic projection (the session's live
-  output) and a floating terminal opens on it. Type, resize, scroll the
-  scrollback — it's a full terminal. Close the window and the session keeps
-  running in tmux.
-- **Rename** — click the crew member seated at a desk (astronaut or minion,
-  per ⚙ → *Crew*) to rename that session (tmux `rename-session`).
-- **Hide offices** — each 📦 *Orbital Sessions* manifest row carries an eye +
-  slide switch that shows/hides that host's starship office on the map. Purely
-  visual: polling and sessions keep running, the row stays (dimmed) and its
-  session pills stay clickable — the choice persists in `localStorage`.
-- **Hide hosts from the list** — the header's 👁 button opens the host list with
-  the same eye per host, so a quiet or noisy host can be taken out of the List
-  view too (no config.json edit needed). It is the *same* switch as the manifest
-  eye — hide a host in either view and both agree. Hidden is a view filter only:
-  the host stays enabled, polling continues and its sessions stay attachable
-  from Space view; **Show all** brings them back.
-- **Navigate** — click a building to zoom into it, wheel or pinch to zoom, drag
-  to pan. The **+ / − / All** controls zoom about the view and fit the whole
-  fleet.
-- **Network traffic** — with *Network display* on (⚙, default), a freighter
-  console in the same hull style as *Orbital Sessions* is drawn to the right of
-  the Town Hall: ↓/↑ rates (5 s average), a 60 s sparkline (1 s samples) and
-  totals since server start. It's canvas art in world space, so it keeps the
-  town's aspect at every zoom and pans/zooms in lockstep with the hall. In List
-  view the header keeps a plain `↓ …/s · ↑ …/s` readout.
-- **Floating terminal** — drag the title bar to move it, the corner handle to
-  resize, double-click the title bar (or **⛶**) for fullscreen. **⤢ Split**
-  attaches a second session side by side in the same window.
-- **It's alive** — imperial security guards stand at each office entrance and
-  blink their visors three times on every poll (gold ↔ cyan, then back to
-  gold); an EVA repair crew
-  arrives by shuttle and welds patches onto a hull; idle agents leave their
-  desks to nap, drink, eat, or play ping-pong in the lounge — spots are spread
-  out so nobody stands on anyone, and once the lounge is full the extra idle
-  crew just stay at their desks; a killed session walks out to
-  the shuttle and departs. When a host goes offline its office canopy retracts
-  and it redeploys on reconnect. Distant starship traffic (Falcon, X-Wing,
-  Enterprise) crosses the sky.
-
-The scene honours `prefers-reduced-motion` — it stills when the OS asks for it.
+- **Space station view (default)** — every host a starship office, every session
+  a desk with a live holographic projection of its output: click to attach, zoom
+  and pan the map, while guards, an EVA repair crew and idle crew keep the
+  station alive.
+- **Full terminal in the browser** — attach any session, type, resize, scroll the
+  scrollback, switch tmux windows, peek read-only, kill with a confirmation.
+- **Hosts by themselves** — local and SSH hosts polled every few seconds, sessions
+  grouped per host with a live activity indicator; add, edit, toggle, reorder and
+  hide hosts in the browser, no restart.
+- **Built for a phone** — mobile layout, virtual keyboard (special keys + QWERTY
+  page), Esc / PgUp / PgDn, two-finger scrollback.
+- **Knows who waits for you** — ⚡ activity for pi panes read from pi's own state,
+  a 🔔 count of the idle sessions you have not looked at, and optional
+  desktop/phone notifications when a session settles.
+- **Locked down** — TLS by default, one token gates the page, the API and the
+  WebSocket, optional TOTP two-factor, rate limiting.
+- **Make it yours** — Space / dark / light / high-contrast themes, minions or
+  astronauts as crew, live network readout.
 
 ## Install
 
@@ -273,25 +179,6 @@ model — TLS, cookies, CSRF, rate limiting — is in
   Session names start with a letter/digit and contain only letters, digits,
   `.` `_` `-`.
 
-## Use from a smartphone
-
-Everything works on a phone, no hardware keyboard needed:
-
-- **Virtual keyboard (⌨)** — the ⌨ button opens a draggable, resizable
-  on-screen panel. *special* page: Tab, Enter, Ctrl+C, Alt+↑, arrows,
-  PgUp/PgDn, …; *abc* page: Esc, F1–F10, digits, full QWERTY, and Shift /
-  Ctrl / Alt — hold a modifier 2 s to lock it, tap it again to unlock. Every key
-  goes out through `tmux send-keys`, exactly like a keystroke on the host.
-
-  ![Virtual keyboard - special keys](images/keyboard1.png)
-  ![Virtual keyboard - QWERTY](images/keyboard2.png)
-- **⎋ / Pg↑ / Pg↓** — Esc, PageUp and PageDown buttons in the header, covering
-  the desktop keyboard's jobs: quit a TUI, scroll the scrollback.
-- **Two-finger scroll** — drag with two fingers to scroll the scrollback; one
-  finger is reserved for typing.
-- Touch targets are sized for fingers, inputs don't trigger iOS auto-zoom, and
-  modals open as bottom sheets above the phone's own keyboard.
-
 ## Stop / restart / daemonize
 
 - **Stop:** `Ctrl+C`, or `pkill -f 'node server.js'`.
@@ -405,19 +292,13 @@ atomic and JSON-validated, so a broken file can never be saved.
 - **Token** — always masked; typing a new value replaces it.
 - **Two-factor** — shows the enrollment state; disable with a fresh 6-digit
   code.
-- **Theme** — Space (default), classic dark, light, or high contrast. Browser
-  only (stored in `localStorage`), applies to the terminal palette and the scene
-  skin.
-- **Crew** — who mans the Space view: **Minions** (default — Kevin, Stuart,
-  Bob & Otto, each with its own height, eye count and hair, assigned per
-  session), **Evil minions** (the diabolic purple variant) or **Astronauts**.
-  Minions are drawn at 2× resolution with a bold outline, metal goggle rims,
-  stitching and rosy cheeks so they read crisply at any zoom.
-  Browser only, applies live; the imperial guards stay on duty either way.
-  Idle minions goof off: they fart, burp, giggle, slip on banana peels, dance,
-  and occasionally pick a fight with another minion (cartoon dust-cloud brawl,
-  POW! and all). Astronauts just rest.
+- **Theme** — Space (default), classic dark, light, or high contrast (browser
+  only, `localStorage`).
+- **Crew** — Minions, evil minions or astronauts in the Space view (browser only,
+  applies live).
 - **Log out** — ends this browser's session (with 2FA: deleted server-side).
+
+Themes and crew are detailed in [FEATURES.md](FEATURES.md#themes-and-crew).
 
 The host list, per-host `cmd` and the `token` apply immediately (the token is
 hot-reloaded); server settings (`port`, `tls`, `cert`, `key`, `pollMs`,
@@ -442,6 +323,9 @@ Override the config file for deployment-time settings:
 The overview above is enough to run it. For how it works under the hood, the
 full config reference, the REST API, and the security model, see the docs:
 
+- **[FEATURES.md](FEATURES.md)** — the full feature list: sessions and hosts,
+  activity and notifications, the Space station view, themes and crew, the
+  virtual keyboard.
 - **[docs/CONFIG.md](docs/CONFIG.md)** — every config field, env var, the
   `pitux` helper, and daemonizing.
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — how attaching, the

@@ -15,6 +15,7 @@
     "config.example.json",
     "deploy/",
     "README.md",
+    "FEATURES.md",
     "LICENSE"
   ],
   "scripts": {
