@@ -606,9 +606,21 @@
     // office on the map. Visual only — polling and sessions keep running, the
     // row stays in the manifest (dimmed) so it can be brought back.
     toggleHostVisible(name) {
-      if (this.hiddenHosts.has(name)) this.hiddenHosts.delete(name);
+      this.setHostVisible(name, this.hiddenHosts.has(name));
+    }
+
+    // Show or hide one host. This is the SINGLE writer of `hiddenHosts` and of the
+    // `pc.hiddenHosts` key, so the manifest eye and the List view's 👁 popup are the
+    // same switch: toggling in either view is visible in the other immediately
+    // (List re-renders on its own poll / on view switch).
+    // While the map is stopped (List view, or Space not started yet) the scene must
+    // not be rebuilt — `specSig = null` makes the next update() rebuild with the new
+    // set, and `hostSig = null` lets it re-centre as the running path does here.
+    setHostVisible(name, visible) {
+      if (visible) this.hiddenHosts.delete(name);
       else this.hiddenHosts.add(name);
       try { localStorage.setItem('pc.hiddenHosts', JSON.stringify([...this.hiddenHosts])); } catch {}
+      if (!this.on) { this.specSig = null; this.hostSig = null; return; }
       if (this.hosts && this.hosts.length) {
         this.buildTown(this.hosts);
         this.updateStorageShipLayout();

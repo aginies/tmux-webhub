@@ -211,6 +211,12 @@ const OFFLINE_RETRY_MS = 30000;
 // bandwidth readout (header ↓/↑ + /api/sessions "net"): config "netDisplay"
 // (default on). When off the socket hooks aren't attached at all — nothing is counted.
 const NET_DISPLAY = CONFIG.netDisplay !== false;
+// tmux windows (config "windows", default on): the poll asks each host for ONE extra
+// `list-windows -a` (a single fork for every session on that host, ~2-5 ms) so the
+// client can draw a window strip and switch windows without typing C-b n blind. Off
+// ⇒ the payload is exactly what it was before (no windows[] at all). Restart-scoped,
+// like the other poll settings: it changes what the poll script does.
+const WINDOWS_ENABLED = CONFIG.windows !== false;
 const LOGIN_WINDOW_MS = 15 * 60 * 1000; // brute-force guard window
 // WS terminal backpressure: a slow/throttled client (high-latency link, background tab)
 // must not grow the socket write queue without bound — pause the pty above
@@ -543,6 +549,14 @@ if [ -n "$out" ]; then
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\\n' "$n" "$a" "$c" "$w" "$cmd" "$pe" "$cap" "$created"
   done
 fi
+if [ "$2" = "1" ] && [ "$st" -eq 0 ]; then
+  # tmux windows: ONE list-windows -a for the whole host (the -a lists every session's
+  # windows), each row prefixed so Node can tell them from session rows. $2 is set by
+  # the daemon from config "windows" — off means the payload stays windows-free.
+  tmux list-windows -a -F '#{session_name}\t#{window_index}\t#{window_name}\t#{window_active}' 2>/dev/null | while IFS='\t' read -r wn wi wname wact; do
+    printf '__WIN__%s\t%s\t%s\t%s\\n' "$wn" "$wi" "$wname" "$wact"
+  done
+fi
 echo "__NOW__$now"
 exit "$st"`;
 
@@ -595,7 +609,7 @@ async function listHostSessions(host) {
   let capMap = capCache.get(host.name);
   let prevWList = '';
   if (capMap) for (const [n, e] of capMap) prevWList += n + ':' + e.w + '\n'; // newline-separated: names may contain spaces
-  const listArgs = ['sh', '-c', LIST_SH, 'sh', prevWList];
+  const listArgs = ['sh', '-c', LIST_SH, 'sh', prevWList, WINDOWS_ENABLED ? '1' : '0'];
   if (host.ssh) {
     r = await runOn(host, listArgs, CMD_TIMEOUT_MS, BUF_4MB, POLL_SSH_OPTS);
     // a stale ControlMaster socket (crash, or the master died out-of-band) fails the
@@ -624,12 +638,23 @@ async function listHostSessions(host) {
     return { name: host.name, state: 'offline', error: msg.split('\n').pop() || 'unreachable', sessions: [] };
   }
   // the __NOW__ line carries the host clock (remote for ssh, wall clock for local);
-  // every other non-empty line is one session
+  // __WIN__ lines are the tmux windows of every session on the host; every other
+  // non-empty line is one session
   const rows = [];
+  const winRows = new Map(); // session name → [{ i, name, active }]
   for (const line of r.stdout.split('\n')) {
     if (line.startsWith('__NOW__')) remoteNow = parseInt(line.slice(7), 10) || remoteNow;
+    else if (line.startsWith('__WIN__')) {
+      const [wn, wi, wname, wact] = line.slice(7).split('\t');
+      if (wn) {
+        let list = winRows.get(wn);
+        if (!list) { list = []; winRows.set(wn, list); }
+        list.push({ i: parseInt(wi, 10) || 0, name: wname || '', active: wact === '1' });
+      }
+    }
     else if (line.trim()) rows.push(line);
   }
+  for (const list of winRows.values()) list.sort((a, b) => a.i - b.i);
   const seenCache = new Set();
   const seenCaps = new Set();
   const sessions = rows.map((line) => {
@@ -665,7 +690,7 @@ async function listHostSessions(host) {
       capMap.set(name, { w: actSec, cap });
     }
     seenCaps.add(name);
-    return {
+    const out = {
       name,
       attached: parseInt(attached, 10) || 0,
       cwd: pth || '',
@@ -673,6 +698,13 @@ async function listHostSessions(host) {
       preview,
       created: parseInt(created, 10) || 0,
     };
+    // windows are additive: a host that could not list them (old tmux, config off)
+    // simply has none, and the client falls back to the plain chip
+    if (WINDOWS_ENABLED) {
+      const wl = winRows.get(name);
+      if (wl) out.windows = wl;
+    }
+    return out;
   });
   // prune this host's cached panes that no longer exist (scoped to the host's map)
   const hostMap = piLastCache.get(host.name);
@@ -1465,15 +1497,92 @@ async function handleResizeSession(req, res, host, name, send) {
   return send(200, { ok: true, host: host.name, name, cols, rows });
 }
 
+// POST /api/sessions/:host/:name/windows — create a window in the session.
+// The model used to stop at the session: a multi-window session was one opaque chip
+// and C-b n had to be typed blind. Body: { name?: "build" } — tmux derives a name
+// when absent and allows duplicates (the index is the identity), so any error here
+// is a real one and is passed straight through.
+async function handleNewWindow(req, res, host, name, send) {
+  if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
+  let b = {};
+  try { b = JSON.parse((await readBody(req)) || '{}') || {}; } catch { return send(400, { error: 'invalid JSON' }); }
+  const wname = typeof b.name === 'string' ? b.name.trim() : '';
+  if (wname && !/^[^\t\n\r]{1,64}$/.test(wname)) return send(400, { error: 'bad window name' });
+  // '=name:' pins the exact session (a bare name is a prefix match in tmux)
+  const args = ['tmux', 'new-window', '-t', '=' + name + ':', '-P', '-F', '#{window_index}'];
+  if (wname) args.push('-n', wname);
+  const r = await runOn(host, args, CMD_TIMEOUT_MS);
+  if (!r.ok) {
+    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
+    if (/can't find (session|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'session not found' });
+    return send(r.timeout ? 504 : 502, { error: msg });
+  }
+  invalidateHost(host.name); // next poll carries the new window
+  return send(200, { ok: true, host: host.name, name, index: parseInt(String(r.stdout).trim(), 10) || null });
+}
+
+// POST /api/sessions/:host/:name/select-window { index } — make a window current.
+// An attached client follows the session's active window, so the browser terminal
+// repaints onto it with no reconnect: this is the "C-b n, but I can see where I am
+// going" path.
+async function handleSelectWindow(req, res, host, name, send) {
+  if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
+  let b = {};
+  try { b = JSON.parse((await readBody(req)) || '{}') || {}; } catch { return send(400, { error: 'invalid JSON' }); }
+  const idx = parseInt(b.index, 10);
+  if (!Number.isFinite(idx) || idx < 0 || idx > 9999) return send(400, { error: 'bad window index' });
+  const r = await runOn(host, ['tmux', 'select-window', '-t', '=' + name + ':' + idx], CMD_TIMEOUT_MS);
+  if (!r.ok) {
+    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
+    if (/can't find (session|window|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'window not found' });
+    return send(r.timeout ? 504 : 502, { error: msg });
+  }
+  invalidateHost(host.name); // the active flag moved
+  return send(200, { ok: true, host: host.name, name, index: idx });
+}
+
 // DELETE /api/sessions/:host/:name — kill a session
 async function handleKillSession(req, res, host, name, send) {
   if (req.method !== 'DELETE') return send(405, { error: 'method not allowed' });
-  const r = await runOn(host, ['tmux', 'kill-session', '-t', name], 6000);
+  // '=name:' pins the exact session: a bare name is a tmux PREFIX match, so killing
+  // "build" would silently take down "build-2" when "build" itself is gone.
+  const r = await runOn(host, ['tmux', 'kill-session', '-t', '=' + name + ':'], 6000);
   if (!r.ok) {
-    return send(500, { error: (r.stderr || r.stdout || 'failed').trim().split('\n').pop() });
+    const msg = (r.stderr || r.stdout || 'failed').trim().split('\n').pop();
+    if (/can't find (session|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'session not found' });
+    return send(500, { error: msg });
   }
   invalidateHost(host.name);
   return send(200, { ok: true, host: host.name, name });
+}
+
+// GET /api/sessions/:host/:name/capture?lines=N — read a pane WITHOUT attaching.
+// Attaching is destructive to the pane's layout: it is a real `tmux attach-session`,
+// so the window is resized to the browser's size and a careful TUI repaint happens.
+// The dashboard's poll preview is only the last 9 lines (LIST_SH), which is enough
+// for a thumbnail and useless for "what did it actually print?". capture-pane reads
+// the scrollback and touches nothing — the session keeps its size, its focus and its
+// running program. Read-only by construction: no pty, no tmux client attached.
+async function handleCaptureSession(req, res, host, name, send, url) {
+  if (req.method !== 'GET') return send(405, { error: 'method not allowed' });
+  // lines = how far back into the scrollback (-S -N). Clamped: tmux would happily
+  // dump the whole history_limit (up to 2,000,000 lines) into a 4 MB buffer.
+  const asked = parseInt(url.searchParams.get('lines'), 10);
+  const lines = Number.isFinite(asked) ? Math.min(2000, Math.max(20, asked)) : 100;
+  // '=name:' pins the exact session (a bare name is a prefix match in tmux, so a
+  // session called "build" would otherwise resolve "build-2")
+  const r = await runOn(host, ['tmux', 'capture-pane', '-p', '-t', '=' + name + ':', '-S', '-' + lines], CMD_TIMEOUT_MS, BUF_4MB);
+  if (!r.ok) {
+    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
+    // the session vanished between the poll and this call → 404, like GET /api/sessions/:host/:name
+    if (/can't find (session|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'session not found' });
+    return send(r.timeout ? 504 : 502, { error: msg });
+  }
+  // capture-pane -p pads every line to the pane's width with spaces; strip that
+  // trailing padding (and any trailing blank lines) so the client can render the
+  // text in a normal <pre> without a horizontal scrollbar full of nothing.
+  const text = r.stdout.split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n+$/, '');
+  return send(200, { host: host.name, name, lines, text });
 }
 
 // GET /api/sessions/:host/:name — get session details
@@ -1752,11 +1861,12 @@ function serveFile(full, req, res, missing) {
   });
 }
 
-// Parse /api/sessions/:host/:name and the /send-keys + /resize sub-routes.
-// Returns { hostName, sessName, action } (action: '' | 'send-keys' | 'resize')
-// or null when the pathname is not a session route.
+// Parse /api/sessions/:host/:name and the /send-keys, /resize, /capture, /windows and
+// /select-window sub-routes.
+// Returns { hostName, sessName, action } ('' | 'send-keys' | 'resize' | 'capture' |
+// 'windows' | 'select-window') or null when the pathname is not a session route.
 function parseSessionRoute(pathname) {
-  const m = pathname.match(/^\/api\/sessions\/([^/]+)\/([^/]+)(?:\/(send-keys|resize))?$/);
+  const m = pathname.match(/^\/api\/sessions\/([^/]+)\/([^/]+)(?:\/(send-keys|resize|capture|windows|select-window))?$/);
   if (!m) return null;
   return { hostName: decodeURIComponent(m[1]), sessName: decodeURIComponent(m[2]), action: m[3] || '' };
 }
@@ -1830,6 +1940,9 @@ const server = (TLS ? https : http).createServer(tlsOpts, async (req, res) => {
         if (!host) return;
         if (sess.action === 'send-keys') return await handleSendKeys(req, res, host, sess.sessName, send);
         if (sess.action === 'resize') return await handleResizeSession(req, res, host, sess.sessName, send);
+        if (sess.action === 'capture') return await handleCaptureSession(req, res, host, sess.sessName, send, url);
+        if (sess.action === 'windows') return await handleNewWindow(req, res, host, sess.sessName, send);
+        if (sess.action === 'select-window') return await handleSelectWindow(req, res, host, sess.sessName, send);
         if (req.method === 'GET') return await handleGetSession(req, res, host, sess.sessName, send);
         if (req.method === 'DELETE') return await handleKillSession(req, res, host, sess.sessName, send);
         return send(405, { error: 'method not allowed' });

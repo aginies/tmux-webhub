@@ -38,6 +38,14 @@ detail; the feature overview is in the top-level [README.md](../README.md).
   command — plus a trailing `__NOW__` line carrying the **host's own clock**
   (`date +%s`), so activity age is measured against the remote time, not the
   daemon's.
+- **tmux windows** (config `windows`, default on) ride along in the same poll:
+  one `tmux list-windows -a` per host — a single fork for *every* session on
+  that host, not one per session — whose rows are prefixed `__WIN__` so the
+  parser can tell them apart from session rows. They land as an additive
+  `windows: [{ i, name, active }]` per session. `"windows": false` drops both
+  the fork and the field, so the payload stays byte-identical to the pre-windows
+  version. The script takes the flag as `$2` (it changes what the script does,
+  hence restart-scoped).
 - **One refresh per `POLL_MS` for all clients**, in-flight deduped
   (`hostsInflight`). The work scales with the host count, not the client count.
   `GET /api/sessions` just serves the cache.
@@ -178,6 +186,28 @@ window over the town canvas.
   map-control column in Space view — the floating header's top-left corner is
   where the Orbital Sessions manifest (the drawn host/session list) is painted,
   and on narrower windows the badge covered its first rows.
+- **Notifications.** The 🔔 needs the tab on screen, so `notifyNewNeeds()` diffs
+  the `needsYou` set against the previous poll and fires a `Notification` per
+  *new* member while `document.hidden` — capped at 3 per poll and one per minute
+  per session, with `tag: 'wh-<key>'` so repeats collapse in the tray instead of
+  stacking. Opt-in only (`pc.notify`): the permission prompt needs a user
+  gesture, and a dashboard that notifies uninvited is worse than none. While it
+  is on, the poll loop deliberately keeps running in a background tab (at
+  `NOTIFY_BG_POLL_MS`, 15 s) — otherwise nothing would ever be detected to
+  notify about. `visibilitychange` still detaches the terminal on hide (the
+  server polls all hosts while any WS is live; a pty nobody is watching is pure
+  waste), it just no longer stops the poll.
+- **Peek / kill.** The chip's 👁 calls `GET …/capture` (`tmux capture-pane -S -N`,
+  read-only, no client attached) into a `<pre>` and never touches the pane's
+  geometry; the ✕ calls the existing `DELETE` behind a confirm that lists the
+  other clients attached to that session.
+- **Window strip.** `renderWinBar()` draws one button per `windows[]` entry above
+  the terminal (only when there is more than one — a single-window session keeps
+  the header it always had), keyed off `currentConn()` so it follows a tab
+  switch, a split pane or a detach, and signature-guarded so a poll only touches
+  the DOM when the window list actually changed. Switching is
+  `POST …/select-window`: no reconnect, the attached client follows tmux's active
+  window.
 - **bootReveal.** After creating a session from the +New modal, the terminal
   window stays hidden until the new session appears in a poll *and* the
   terminal has rendered content; an 8 s timeout reveals it anyway, so a slow
@@ -225,9 +255,17 @@ window over the town canvas.
   - *Guards*: one station security guard per office entrance (drawn by the
     space-art `townCharacter` override); the visors blink on each successful
     poll.
-- **Host visibility.** The ORBITAL SESSIONS eye toggle hides hosts from the
-  map only — polling, sessions and the manifest are untouched. Persisted in
-  `pc.hiddenHosts`.
+- **Host visibility.** One switch for both views. `TownView.setHostVisible()`
+  is the single writer of `hiddenHosts` and of the `pc.hiddenHosts` key: the
+  ORBITAL SESSIONS eye and the List view's header 👁 popup (its twin — List had
+  no way to quiet a host short of editing config.json) both go through it, so
+  the two views can never disagree. Visual only: polling, sessions and the
+  manifest are untouched. In List view the filter is one more `display` clause
+  on the host group in `renderChips()`, alongside the 🔔 needs-you filter, and
+  hiding every host leaves a "👁 shows them again" hint instead of a blank box.
+  While the map is stopped (List view) the toggle skips the rebuild and nulls
+  `specSig`/`hostSig`, so the next `update()` rebuilds and re-centres with the
+  new set — the same end state as the running path, with no work on a hidden view.
 - **Network panel.** `setNetData()` feeds the Space-view network readout from
   the poll (same data as the header readout).
 

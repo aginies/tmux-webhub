@@ -70,6 +70,9 @@
     background: var(--accent-soft); border-color: var(--accent); color: var(--accent-bright); font-weight: 600;
   }
   button.primary:hover { background: var(--accent-hover); }
+  /* destructive confirm (kill session): red outline, never solid — same soft style */
+  button.danger { border-color: var(--red); color: var(--red); font-weight: 600; }
+  button.danger:hover { background: rgba(255,107,107,.14); } /* same soft-tint idiom as .needs-you */
   button:focus-visible, input:focus-visible, select:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 1px;
   }
@@ -204,16 +207,18 @@
   #hosts.filtering .chip:not(.needs-you) { display: none; }
   @keyframes pc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
   .chip .cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  /* per-chip action (✎ rename): hover-revealed on desktop, always (subtle) on touch */
-  .chip .crename {
+  /* per-chip actions (👁 peek, ✎ rename, ✕ kill): hover-revealed on desktop,
+     always (subtle) on touch. One shared class so the three can't drift. */
+  .chip .cact {
     flex: 0 0 auto; border: 0; background: transparent; color: var(--dim);
     font-size: 11px; line-height: 1; padding: 2px 3px; border-radius: 6px; cursor: pointer;
     opacity: 0; transition: opacity .1s;
   }
-  .chip:hover .crename, .chip.active .crename { opacity: .85; }
-  .chip .crename:hover { color: var(--accent); opacity: 1; }
+  .chip:hover .cact, .chip.active .cact { opacity: .85; }
+  .chip .cact:hover { color: var(--accent); opacity: 1; }
+  .chip .cact.ckill:hover { color: var(--red); opacity: 1; }
   @media (pointer: coarse) {
-    .chip .crename { opacity: .55; padding: 4px; font-size: 12px; } /* no hover on touch */
+    .chip .cact { opacity: .55; padding: 4px; font-size: 12px; } /* no hover on touch */
   }
 
   #main { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -358,6 +363,20 @@
   #termbar .tname { font-weight: 700; }
   #termbar .tcwd { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #termbar .tlocal { color: var(--red); font-size: 12px; display: none; }
+  #t-new-win { padding: 2px 7px; font-size: 12px; flex: 0 0 auto; }
+  /* window strip: one tab per tmux window of the attached session. Drawn only when
+     the session really has more than one window, so a single-window session keeps
+     exactly the header it had before (no extra chrome, no wasted row). */
+  #winbar { display: flex; flex-direction: row; align-items: center; gap: 3px; padding: 2px 6px; background: var(--panel-2, var(--panel, #101521)); border-bottom: 1px solid var(--border); flex: 0 0 auto; overflow-x: auto; scrollbar-width: thin; }
+  #winbar::-webkit-scrollbar { height: 4px; }
+  #winbar::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+  .win { padding: 1px 8px; border-radius: 4px; font-size: 11px; font-family: var(--font-mono); cursor: pointer; white-space: nowrap; color: var(--dim); background: transparent; border: 1px solid transparent; }
+  .win:hover { background: var(--chip-hover, rgba(255,255,255,.06)); color: inherit; }
+  /* the active window is the one the pty is showing: SAME language as the tab bar
+     (panel-colored, bold, bordered), not a solid accent fill. The style guide keeps
+     solid accent for indicators, and a blue pill stacked directly under the grey
+     active tab read as two different selection languages one above the other. */
+  .win.active { background: var(--panel); border-color: var(--border); color: var(--text); font-weight: 700; }
   #t-detach { margin-left: auto; padding: 2px 9px; font-size: 12px; flex: 0 0 auto; }
   /* panel hidden: keep the session name clear of the fixed "☰ sessions" button */
   body.panel-hidden #termbar { padding-left: 116px; }
@@ -401,11 +420,41 @@
   }
 
   /* modal */
-  #modal-bg, #cfg-bg, #rn-bg {
+  #modal-bg, #cfg-bg, #rn-bg, #kill-bg, #peek-bg, #hv-bg {
     position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none;
     align-items: center; justify-content: center; z-index: 10;
   }
-  #modal-bg.open, #cfg-bg.open, #rn-bg.open { display: flex; }
+  #modal-bg.open, #cfg-bg.open, #rn-bg.open, #kill-bg.open, #peek-bg.open, #hv-bg.open { display: flex; }
+  /* host visibility (👁): the List view's twin of the Space view manifest eye.
+     A hidden row keeps its place, dimmed and struck through — same language as
+     the manifest, and the row IS the way back. */
+  #hv-modal { width: 380px; }
+  #hv-rows { display: flex; flex-direction: column; gap: 4px; max-height: min(50vh, 360px); overflow-y: auto; }
+  .hv-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 9px; font-size: 13px; background: transparent; border: 1px solid var(--border); border-radius: 8px; }
+  .hv-row:hover { background: var(--chip-hover, rgba(255,255,255,.06)); }
+  .hv-row .hv-name { font-weight: 600; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hv-row .hv-state { margin-left: auto; color: var(--dim); font-size: 11px; flex: 0 0 auto; }
+  .hv-row.off { opacity: .55; }
+  .hv-row.off .hv-name { text-decoration: line-through; }
+  .hv-row.off .hv-eye { opacity: .35; }
+  /* the header 👁 flags an active filter: a hidden host you forgot about reads as
+     a missing host, so the button wears the amber of a live state */
+  #hostvis.filtered { border-color: var(--amber); color: var(--amber); }
+  /* scrollback peek: a read-only slab of the pane, rendered as preformatted text */
+  #peek-modal { width: min(900px, calc(100vw - 24px)); }
+  #peek-text {
+    margin: 0; padding: 10px 12px; max-height: min(60vh, 520px); overflow: auto;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+    font-family: var(--font-mono); font-size: 12px; line-height: 1.35;
+    white-space: pre; tab-size: 8; color: var(--text);
+  }
+  #peek-meta { font-size: 11px; color: var(--dim); }
+  #peek-modal .row { justify-content: space-between; } /* Close left, actions right */
+  #peek-modal .row .grp { display: flex; gap: 8px; }
+  /* kill confirm: what is about to die, in plain words (session name + viewers) */
+  .modal .kill-what { font-size: 13px; line-height: 1.55; color: var(--text); }
+  .modal .kill-what code { font-family: var(--font-mono, monospace); color: var(--accent-bright); }
+  .modal .kill-what .warn { color: var(--amber); }
   .modal {
     background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
     padding: 18px; width: 380px; max-width: calc(100vw - 24px);
@@ -604,7 +653,10 @@
        empty space below the form, not the form itself (with
        interactive-widget=resizes-content the layout viewport shrinks above
        the keyboard on Chromium; iOS scrolls the visual viewport instead) */
-    #modal-bg, #cfg-bg, #rn-bg { align-items: flex-end; }
+    #modal-bg, #cfg-bg, #rn-bg, #kill-bg, #peek-bg, #hv-bg { align-items: flex-end; }
+    #peek-modal { width: 100%; max-width: 100%; border-radius: 12px 12px 0 0; }
+    #hv-modal { width: 100%; max-width: 100%; border-radius: 12px 12px 0 0; }
+    #peek-text { max-height: 55vh; }
     .modal, #cfg-modal { width: 100%; max-width: 100%; border-radius: 12px 12px 0 0; }
   }
   /* touch devices: targets >= 44 px (style guide hit areas); 16 px inputs stop
@@ -627,9 +679,9 @@
       padding: 4px; gap: 4px;
       box-shadow: 0 4px 14px rgba(0,0,0,.35);
     }
-    /* :not(.crename) — the chip's ✎ button is also a header <button>; the 44 px
-       touch sizing used to leak into it and inflate every session chip */
-    header button:not(.crename), #unhide { padding: 11px 12px; min-height: 44px; font-size: 13px; }
+    /* :not(.cact) — the chip's 👁/✎/✕ buttons are also header <button>s; the
+       44 px touch sizing used to leak into them and inflate every session chip */
+    header button:not(.cact), #unhide { padding: 11px 12px; min-height: 44px; font-size: 13px; }
     #t-detach { padding: 8px 12px; min-height: 40px; font-size: 13px; }
     #term-ctl button { padding: 11px; min-height: 44px; font-size: 13px; white-space: nowrap; }
     /* compact session chips: 44 px made the mobile host strip (and every list
@@ -654,6 +706,9 @@
   <button id="toggle-panel" title="Hide session panel">☰</button>
   <div id="hosts"></div>
   <button id="needs-you" class="off" title="Sessions awaiting your input">🔔</button>
+  <!-- the List view's host filter: the same switch as the eye in the Space view
+       manifest, so the two views can never disagree about which hosts are shown -->
+  <button id="hostvis" title="Choose which hosts the views show (same eye as the Space view's Orbital Sessions manifest)">👁</button>
   <!-- after the badge: the label lands in the spacer's slack, so the host chips
        and the 🔔 keep their place (only the right-hand cluster may re-wrap when
        the header is already full, i.e. on a narrow window) -->
@@ -681,11 +736,13 @@
       <span class="tname" id="t-name">no session selected</span>
       <span class="tcwd" id="t-cwd"></span>
       <span class="tlocal" id="t-local">● also attached locally</span>
+      <button id="t-new-win" title="New tmux window in this session (tmux new-window)" style="display:none">＋</button>
       <button id="t-split" title="Split view (attach another session side by side)" style="display:none">⤢</button>
       <button id="t-full" title="Fullscreen (the terminal window fills the screen)" style="display:none">⛶</button>
       <button id="t-detach" title="Detach (the session keeps running in tmux)" style="display:none">✕</button>
     </div>
     <div id="tabbar" style="display:none"></div>
+    <div id="winbar" style="display:none"></div>
     <div id="termwrap">
       <div id="placeholder">click a session above to attach — sessions are grouped by host (config.json)</div>
       <div id="term"></div>
@@ -753,6 +810,47 @@
   </div>
 </div>
 
+<div id="hv-bg">
+  <div class="modal" id="hv-modal">
+    <h2>Hosts in the views</h2>
+    <div class="cfg-note">Hiding a host only hides it — polling, sessions and attach keep working. This is the same switch as the eye in Space view's Orbital Sessions manifest.</div>
+    <div id="hv-rows"></div>
+    <div class="row">
+      <button id="hv-all">Show all</button>
+      <button id="hv-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div id="kill-bg">
+  <div class="modal">
+    <h2>Kill session</h2>
+    <div class="kill-what" id="kill-what"></div>
+    <div class="err" id="kill-err"></div>
+    <div class="row">
+      <button id="kill-cancel">Cancel</button>
+      <button id="kill-ok" class="danger">Kill session</button>
+    </div>
+  </div>
+</div>
+
+<div id="peek-bg">
+  <div class="modal" id="peek-modal">
+    <h2 id="peek-title">Peek</h2>
+    <div id="peek-meta"></div>
+    <pre id="peek-text"></pre>
+    <div class="err" id="peek-err"></div>
+    <div class="row">
+      <button id="peek-close">Close</button>
+      <span class="grp">
+        <button id="peek-more" title="Load 200 more lines of scrollback">← more</button>
+        <button id="peek-refresh" title="Re-read the pane">⟳ Refresh</button>
+        <button id="peek-attach" class="primary" title="Open a terminal on this session (resizes the pane)">Attach</button>
+      </span>
+    </div>
+  </div>
+</div>
+
 <div id="cfg-bg">
   <div class="modal" id="cfg-modal">
     <h2 id="cfg-title">config.json</h2>
@@ -809,6 +907,10 @@
         <div class="cfg-field chk">
           <label><span>Session tabs</span><input id="cfg-tabs" type="checkbox"></label>
           <span class="cfg-hint">browser only · default off · on: clicking a session opens it as a tab in the same window; off: it replaces the current one</span>
+        </div>
+        <div class="cfg-field chk">
+          <label><span>Notify me when a session waits for input</span><input id="cfg-notify" type="checkbox"></label>
+          <span class="cfg-hint">browser only · default off · asks for notification permission · fires when a session settles and you are not looking at this tab (the 🔔 cannot reach you there) — it also keeps the poll running in a background tab, at a slower cadence</span>
         </div>
         <div class="cfg-field chk">
           <label><span>Use TLS</span><input id="cfg-tls" type="checkbox"></label>

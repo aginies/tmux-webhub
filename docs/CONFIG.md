@@ -20,6 +20,7 @@ JSON-validated, so a broken file can never be saved.
   ],
   "pollMs": 5000,
   "netDisplay": true,
+  "windows": true,
   "twoFA": "required",
   "hosts": [
     { "name": "localhost" },
@@ -42,6 +43,7 @@ JSON-validated, so a broken file can never be saved.
 | `cmdPresets` | array | pi · pi-bolt · gemini · bash · claude | live (the **+New** modal's icon chips) |
 | `pollMs` | ms | `5000` (clamped 1000–60000) | **restart** |
 | `netDisplay` | boolean | `true` | **restart** — header bandwidth readout, the Space-view network console (drawn on the map right of the Town Hall, in the manifest's style) and the `net` field in `/api/sessions` |
+| `windows` | boolean | `true` | **restart** — adds a `windows[]` array to every session in `/api/sessions` (one extra `list-windows -a` fork per host poll, ~2-5 ms) and enables the window strip above the terminal plus `POST …/windows` and `POST …/select-window`. `false` keeps the payload exactly as before |
 | `twoFA` | `"required"` \| `"optional"` | off | **restart** |
 | `totp` | base32 secret | — | live (enroll/disable writes it) |
 
@@ -192,7 +194,7 @@ editing it needs no restart.
 Edits `config.json` through a friendly form. `hosts` / per-host `cmd` apply
 immediately, and the `token` is hot-reloaded (changing it invalidates raw-token
 logins at once; 2FA session cookies stay valid). `port`, `tls`, `cert`, `key`,
-`pollMs`, `netDisplay`, `twoFA` need a server restart. The
+`pollMs`, `netDisplay`, `windows`, `twoFA` need a server restart. The
 write is atomic and JSON-validated — a broken file can never be saved. The same
 modal has a **two-factor** panel (shows the 2FA state, disables it with a
 6-digit code) and a **Log out** button (ends this browser's session — with 2FA

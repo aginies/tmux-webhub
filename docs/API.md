@@ -147,6 +147,57 @@ Content-Type: application/json
 
 Response: `{"ok": true, "host": "myhost", "name": "my-session", "cols": 80, "rows": 24}`
 
+### Read a pane's scrollback (no attach)
+
+```http
+GET /api/sessions/:host/:name/capture?lines=100
+```
+
+Reads the pane like `tmux capture-pane -p -S -N` would: no client is attached, so the
+session keeps its size, its focus and its foreground program. That is the difference
+from attaching through the web UI, which is a real `tmux attach-session` and therefore
+resizes the pane to the browser's geometry.
+
+- `lines` (optional, default `100`): how far back to read, clamped to `20`-`2000`
+
+Response: `{"host": "myhost", "name": "my-session", "lines": 100, "text": "…"}`
+
+`404` when the session does not exist (names are matched exactly — `dem` does not
+resolve `demo`).
+
+### Windows
+
+Each session in `GET /api/sessions` carries its tmux windows when the server has them
+enabled (`"windows": false` in config.json removes the field entirely):
+
+```json
+"windows": [ {"i": 0, "name": "tmux", "active": true}, {"i": 1, "name": "build", "active": false} ]
+```
+
+Create a window:
+
+```http
+POST /api/sessions/:host/:name/windows
+Content-Type: application/json
+
+{"name": "logs"}
+```
+
+`name` is optional (tmux derives one; duplicates are allowed — the index is the
+identity). Response: `{"ok": true, "host": "myhost", "name": "my-session", "index": 2}`.
+
+Switch the current window:
+
+```http
+POST /api/sessions/:host/:name/select-window
+Content-Type: application/json
+
+{"index": 1}
+```
+
+An attached client follows the session's active window, so this does not reconnect —
+the terminal simply repaints onto the chosen window. Response carries the index.
+
 ## Host Management
 
 ### List all hosts

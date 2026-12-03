@@ -51,6 +51,29 @@ running in them — pi, bash, a build, anything.
   Space view (a session that was already idle when you opened the page counts
   too). Click it to filter the list to them; looking at one clears it, and it
   comes back when that agent goes to work and settles again.
+- **Notifications when you are elsewhere (⚙, default off)** — the 🔔 cannot reach
+  you in a background tab, so ⚙ → *Notify me when a session waits for input* asks
+  for the browser permission and then fires a desktop/phone notification for each
+  session that *just* settled (new arrivals only — a session that stays idle does
+  not nag; at most 3 per poll and one per minute per session). Clicking one brings
+  the tab back and attaches that session. Permissions need a user gesture, so it is
+  opt-in and never prompts on load. While it is on, the poll keeps running in a
+  background tab (at 15 s instead of 5 s) — that is what makes the notification
+  possible.
+- **Peek without attaching** — the 👁 on a session chip opens its scrollback
+  read-only (`tmux capture-pane`, 100 lines, **Refresh** / last-line toggle).
+  Attaching is a real `tmux attach-session`, which resizes the pane and forces a
+  TUI repaint, so peeking is the way to look at an agent you do not want to
+  disturb.
+- **Kill a session** — the ✕ on a chip asks first and names the other clients
+  currently attached (`tmux attach` from another machine, another browser tab) so
+  you know who you are hanging up on.
+- **tmux windows** — a session with more than one window gets a strip above the
+  terminal: one tab per window (`1:tmux 2:build …`), current one highlighted, click
+  to switch — no more typing `C-b n` blind. The **＋** in the terminal header adds a
+  window. Switching follows tmux itself, so an already-attached client just
+  repaints onto the chosen window. Turn the whole thing off with `"windows": false`
+  in `config.json` (the field then disappears from `/api/sessions` too).
 - **Network readout** — the header shows live bandwidth usage (5 s average), or
   is off entirely.
 
@@ -72,6 +95,12 @@ session list; both show the same live data.
   slide switch that shows/hides that host's starship office on the map. Purely
   visual: polling and sessions keep running, the row stays (dimmed) and its
   session pills stay clickable — the choice persists in `localStorage`.
+- **Hide hosts from the list** — the header's 👁 button opens the host list with
+  the same eye per host, so a quiet or noisy host can be taken out of the List
+  view too (no config.json edit needed). It is the *same* switch as the manifest
+  eye — hide a host in either view and both agree. Hidden is a view filter only:
+  the host stays enabled, polling continues and its sessions stay attachable
+  from Space view; **Show all** brings them back.
 - **Navigate** — click a building to zoom into it, wheel or pinch to zoom, drag
   to pan. The **+ / − / All** controls zoom about the view and fit the whole
   fleet.
@@ -392,7 +421,7 @@ atomic and JSON-validated, so a broken file can never be saved.
 
 The host list, per-host `cmd` and the `token` apply immediately (the token is
 hot-reloaded); server settings (`port`, `tls`, `cert`, `key`, `pollMs`,
-`netDisplay`, `twoFA`, `logLevel`, `logFile`) need a restart.
+`netDisplay`, `windows`, `twoFA`, `logLevel`, `logFile`) need a restart.
 
 ## Environment variables
 
