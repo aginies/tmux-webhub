@@ -1300,7 +1300,10 @@ function syncChip(c, s, hostState) {
   const nmText = displayName(s);
   if (nm.textContent !== nmText) nm.textContent = nmText; // skip the DOM write when unchanged
   const others = otherAttached(s);
-  nm.title = chipTitle(s, hostState, others);
+  // same guard as the textContent write above: the title only changes when the session
+  // does, so a quiet poll must not rewrite the attribute on every chip
+  const nmTitle = chipTitle(s, hostState, others);
+  if (nm.title !== nmTitle) nm.title = nmTitle;
 }
 
 function hostEl(h, idx) {
