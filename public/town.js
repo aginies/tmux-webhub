@@ -76,6 +76,8 @@
   class TownView {
     constructor(canvas, api) {
       this.cv = canvas;
+      // Used by destructuring all over the class (`const { ctx } = this;`), e.g. the
+      // main draw(): do NOT treat this as a write-only field.
       this.ctx = canvas.getContext('2d');
       this.api = api; // { attach(key) }
       this.tip = document.getElementById('town-tip');

@@ -242,6 +242,15 @@ let logLevel = (() => {
 // last non-empty line of a string (stderr is usually multi-line; the last line is
 // the actual error, the rest is ssh/tmux preamble)
 const lastLine = (s) => (s || '').trim().split('\n').pop();
+// tmux reports a vanished target in several spellings ("can't find pane: …",
+// "no such session", …). One pattern for the session-targeted calls, one wider
+// one where a WINDOW may also be missing — both mapped to a 404 by the caller,
+// which keeps its own message ('session not found' vs 'window not found').
+const TMUX_NO_SESSION = /can't find (session|pane)|no such session|session not found/i;
+const TMUX_NO_WINDOW = /can't find (session|window|pane)|no such session|session not found/i;
+// tmux's stderr for a failed command, with the 'failed' fallback the REST handlers
+// use when the output is empty.
+const tmuxErr = (r) => lastLine(r.stderr || r.stdout) || 'failed';
 const log = {
   setLevel(name) { if (LOG_LEVELS[name]) logLevel = name; },
   _write(level, scope, msg, ctx) {
@@ -1063,11 +1072,22 @@ function readBody(req) {
 // body is missing (`bad request body`) or unparseable (`invalid JSON`), so callers write
 // `const parsed = await jsonBody(req, send); if (parsed === undefined) return;`.
 // `detail` keeps handleApiConfig's richer "invalid JSON: <parser message>" reply.
-async function jsonBody(req, send, detail = false) {
+// `emptyAsObject` is for the endpoints whose body is optional: an empty/absent body
+// means "no options" (`{}`) instead of a 400, so handleNewWindow and
+// handleSelectWindow keep answering `invalid JSON` for a body that IS there but is
+// not JSON.
+async function jsonBody(req, send, { detail = false, emptyAsObject = false } = {}) {
   const body = await readBody(req);
-  if (!body) { send(400, { error: 'bad request body' }); return undefined; }
+  if (!body) {
+    if (emptyAsObject) return {};
+    send(400, { error: 'bad request body' });
+    return undefined;
+  }
   try {
-    return JSON.parse(body);
+    const parsed = JSON.parse(body);
+    // `|| {}` for the optional-body endpoints: a JSON `null`/`0`/`""` body means
+    // "no options" too, exactly as the hand-rolled `JSON.parse(body) || {}` did.
+    return emptyAsObject ? (parsed || {}) : parsed;
   } catch (e) {
     send(400, { error: detail ? 'invalid JSON: ' + e.message : 'invalid JSON' });
     return undefined;
@@ -1288,7 +1308,7 @@ async function handleApiSessions(req, res, url, send) {
       cmd = c;
     }
     const r = await runOn(host, ['sh', '-c', NEW_SH, 'sh', name, cmd, dir], 8000);
-    if (!r.ok) return send(400, { error: (r.stderr || r.stdout || 'failed').trim().split('\n').pop() });
+    if (!r.ok) return send(400, { error: tmuxErr(r) });
     // invalidate ONLY this host's entry: the client's immediate GET re-polls it, while
     // the other hosts keep their <3.5 s-old data
     invalidateHost(host.name);
@@ -1311,7 +1331,7 @@ async function handleApiRename(req, res, send) {
   if (!NAME_RE.test(to)) return send(400, { error: 'bad new name: start with letter/digit, then letters, digits, . _ -' });
   if (from === to) return send(200, { ok: true, host: host.name, from, to }); // no-op
   const r = await runOn(host, ['tmux', 'rename-session', '-t', from, to], 6000);
-  if (!r.ok) return send(400, { error: (r.stderr || r.stdout || 'failed').trim().split('\n').pop() });
+  if (!r.ok) return send(400, { error: tmuxErr(r) });
   invalidateHost(host.name);
   return send(200, { ok: true, host: host.name, from, to });
 }
@@ -1336,7 +1356,7 @@ async function handleApiConfig(req, res, send) {
     }
   }
   if (req.method === 'PUT') {
-    const parsed = await jsonBody(req, send, true);
+    const parsed = await jsonBody(req, send, { detail: true });
     if (parsed === undefined) return;
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return send(400, { error: 'config must be a JSON object' });
     // Validate port
@@ -1451,7 +1471,7 @@ async function sendKeysToSession(host, name, keys) {
   for (const k of keys) {
     const r = await runOn(host, ['tmux', 'send-keys', '-t', name, ...keyToArgv(k)], 3000);
     if (!r.ok) {
-      return { ok: false, failedKey: k, error: (r.stderr || r.stdout || (r.timeout ? 'timed out' : 'unknown')).trim().split('\n').pop() };
+      return { ok: false, failedKey: k, error: lastLine(r.stderr || r.stdout) || (r.timeout ? 'timed out' : 'unknown') };
     }
   }
   return { ok: true };
@@ -1492,7 +1512,7 @@ async function handleResizeSession(req, res, host, name, send) {
   }
   const r = await runOn(host, ['tmux', 'resize-window', '-t', name, '-x', String(cols), '-y', String(rows)], 6000);
   if (!r.ok) {
-    return send(500, { error: (r.stderr || r.stdout || 'failed').trim().split('\n').pop() });
+    return send(500, { error: tmuxErr(r) });
   }
   return send(200, { ok: true, host: host.name, name, cols, rows });
 }
@@ -1504,8 +1524,8 @@ async function handleResizeSession(req, res, host, name, send) {
 // is a real one and is passed straight through.
 async function handleNewWindow(req, res, host, name, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  let b = {};
-  try { b = JSON.parse((await readBody(req)) || '{}') || {}; } catch { return send(400, { error: 'invalid JSON' }); }
+  const b = await jsonBody(req, send, { emptyAsObject: true });
+  if (b === undefined) return;
   const wname = typeof b.name === 'string' ? b.name.trim() : '';
   if (wname && !/^[^\t\n\r]{1,64}$/.test(wname)) return send(400, { error: 'bad window name' });
   // '=name:' pins the exact session (a bare name is a prefix match in tmux)
@@ -1513,8 +1533,8 @@ async function handleNewWindow(req, res, host, name, send) {
   if (wname) args.push('-n', wname);
   const r = await runOn(host, args, CMD_TIMEOUT_MS);
   if (!r.ok) {
-    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
-    if (/can't find (session|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'session not found' });
+    const msg = tmuxErr(r);
+    if (TMUX_NO_SESSION.test(msg)) return send(404, { error: 'session not found' });
     return send(r.timeout ? 504 : 502, { error: msg });
   }
   invalidateHost(host.name); // next poll carries the new window
@@ -1527,14 +1547,14 @@ async function handleNewWindow(req, res, host, name, send) {
 // going" path.
 async function handleSelectWindow(req, res, host, name, send) {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
-  let b = {};
-  try { b = JSON.parse((await readBody(req)) || '{}') || {}; } catch { return send(400, { error: 'invalid JSON' }); }
+  const b = await jsonBody(req, send, { emptyAsObject: true });
+  if (b === undefined) return;
   const idx = parseInt(b.index, 10);
   if (!Number.isFinite(idx) || idx < 0 || idx > 9999) return send(400, { error: 'bad window index' });
   const r = await runOn(host, ['tmux', 'select-window', '-t', '=' + name + ':' + idx], CMD_TIMEOUT_MS);
   if (!r.ok) {
-    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
-    if (/can't find (session|window|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'window not found' });
+    const msg = tmuxErr(r);
+    if (TMUX_NO_WINDOW.test(msg)) return send(404, { error: 'window not found' });
     return send(r.timeout ? 504 : 502, { error: msg });
   }
   invalidateHost(host.name); // the active flag moved
@@ -1548,8 +1568,8 @@ async function handleKillSession(req, res, host, name, send) {
   // "build" would silently take down "build-2" when "build" itself is gone.
   const r = await runOn(host, ['tmux', 'kill-session', '-t', '=' + name + ':'], 6000);
   if (!r.ok) {
-    const msg = (r.stderr || r.stdout || 'failed').trim().split('\n').pop();
-    if (/can't find (session|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'session not found' });
+    const msg = tmuxErr(r);
+    if (TMUX_NO_SESSION.test(msg)) return send(404, { error: 'session not found' });
     return send(500, { error: msg });
   }
   invalidateHost(host.name);
@@ -1573,9 +1593,9 @@ async function handleCaptureSession(req, res, host, name, send, url) {
   // session called "build" would otherwise resolve "build-2")
   const r = await runOn(host, ['tmux', 'capture-pane', '-p', '-t', '=' + name + ':', '-S', '-' + lines], CMD_TIMEOUT_MS, BUF_4MB);
   if (!r.ok) {
-    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
+    const msg = tmuxErr(r);
     // the session vanished between the poll and this call → 404, like GET /api/sessions/:host/:name
-    if (/can't find (session|pane)|no such session|session not found/i.test(msg)) return send(404, { error: 'session not found' });
+    if (TMUX_NO_SESSION.test(msg)) return send(404, { error: 'session not found' });
     return send(r.timeout ? 504 : 502, { error: msg });
   }
   // capture-pane -p pads every line to the pane's width with spaces; strip that
@@ -1719,7 +1739,7 @@ async function handleApiDirs(req, res, url, send) {
   if (p.length > 4096) return send(400, { error: 'path too long' });
   const r = await runOn(host, ['sh', '-c', DIRS_SH, 'sh', p, url.searchParams.get('dot') || ''], CMD_TIMEOUT_MS, 1024 * 1024);
   if (!r.ok) {
-    const msg = (r.stderr || r.stdout || '').trim().split('\n').pop() || 'failed';
+    const msg = tmuxErr(r);
     return send(r.timeout ? 504 : 502, { error: msg });
   }
   const lines = r.stdout.split('\n').filter(Boolean);

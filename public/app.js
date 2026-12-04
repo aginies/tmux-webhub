@@ -59,6 +59,35 @@ const api = async (url, opts) => {
   return { ok: r.ok, d, status: r.status };
 };
 
+// ---------- modal plumbing ----------
+// Every dialog is a <div class="modal-bg"> whose ✕ / Cancel button and backdrop
+// click all mean "close", plus a #*-err line for the server's message. Shared so
+// the five dialogs (rename, peek, kill, host visibility, +New) cannot drift.
+
+// Show a failed request's error in a dialog's err line (the server's own message,
+// or `fallback` when it sent none — a non-JSON body or a proxy error page).
+const showErr = (el, d, fallback = 'failed') => { el.textContent = (d && d.error) || fallback; };
+
+// Open/close a backdrop element. The backdrop click only closes when the click
+// landed ON the backdrop, not on a child (a click inside the panel bubbles up).
+const openModal = (bg) => bg.classList.add('open');
+const closeModal = (bg) => bg.classList.remove('open');
+
+// Wire one dialog: the backdrop closes it, and `onClose` runs extra teardown.
+// `cancel` is the element that means "never mind" (named `-close` or `-cancel` per
+// dialog — passed in rather than derived, so #modal-bg/#ns-cancel is not missed).
+// `onClose` runs BEFORE the backdrop is hidden and may return true to mean "I took
+// over — do NOT close": the +New dialog does that when a create is in flight, since
+// revealing the hidden terminal is the alternative to closing. Returns the close
+// function so the rest of the code can call it explicitly.
+function wireModal(bg, { cancel, ok, doOk, onClose } = {}) {
+  const close = () => { if (onClose && onClose()) return; closeModal(bg); };
+  bg.addEventListener('click', (e) => { if (e.target === bg) close(); });
+  if (cancel) cancel.onclick = close;
+  if (ok && doOk) ok.onclick = doOk;
+  return close;
+}
+
 // ---------- terminal ----------
 // Single source of truth for the xterm palette per UI theme. Both the main and
 // split terminals read from here; the CSS custom properties above style the chrome.
@@ -274,13 +303,13 @@ async function doReveal(st, s) {
   let ss = s || findSession(st.key);
   if (!ss) { await refresh(); ss = findSession(st.key); }
   if (!isCurrent()) return; // detached/switched during the refresh
-  if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = st.key; townView.needsRedraw = true; }
+  showTownSession(st.key);
   $('placeholder').style.display = 'none';
   $('t-detach').style.display = '';
   $('t-name').textContent = ss ? `${displayName(ss)}  [${ss.host}:${ss.name}]` : st.key;
   $('t-cwd').textContent = ss ? ss.cwd : '';
   if (ss) updateLocalBadge(ss); // ss can still be undefined (session already gone) — don't crash
-  $('modal-bg').classList.remove('open'); // the +New modal was kept open showing "starting…"
+  closeModal(modal); // the +New modal was kept open showing "starting…"
   fitTerm(); term.focus();
   syncTermButtons();
   renderChips();
@@ -309,10 +338,11 @@ function setupBootReveal(st, s) {
 
 // Close the +New modal. If a create is in flight (bootReveal pending) the session
 // already exists — reveal the (hidden) terminal instead of just closing, so the
-// user is never left staring at "starting…" with no window.
+// user is never left staring at "starting…" with no window. Returns true when it
+// took over, so wireModal leaves the backdrop alone (doReveal closes it later).
 function closeNewModal() {
-  if (bootReveal) { revealTerminal(); return; }
-  $('modal-bg').classList.remove('open');
+  if (bootReveal) { revealTerminal(); return true; }
+  closeModal(modal);
 }
 
 // Drop a session from the in-memory host list and repaint right away. Called the
@@ -346,12 +376,14 @@ function dropSession(key) {
 function findTab(key) {
   return tabs.findIndex((t) => t.key === key);
 }
-// Reset the terminal window to the "no session" state. Shared by closeTab and
-// setupTabClose when the last tab goes away — detach() can't be used there since
-// `active` is null in tab mode. Mirrors detach()'s teardown (incl. the modals).
+// The shared teardown of the terminal window: clear the screen, take the town
+// highlight off, and reset the header / placeholder / buttons / chips. Used by
+// detach() (after it has closed the socket and nulled `active` — syncTermButtons()
+// reads `active`) and by the two "last tab went away" paths, which can't call
+// detach() because `active` is null in tab mode.
 function resetTerminalWindow() {
-  term.reset();
-  if (view === 'town' && townView) { $('termwin').classList.remove('attached'); townView.activeKey = null; townView.needsRedraw = true; }
+  term.reset(); // clean screen: stale content must not linger behind the placeholder
+  clearTownSession();
   $('placeholder').style.display = 'flex';
   $('t-detach').style.display = 'none';
   $('keys-bg').classList.remove('open');
@@ -365,12 +397,17 @@ function resetTerminalWindow() {
 // Transient banner under the header — used for recoverable conditions the user
 // should understand (e.g. the server's WS rate limit), auto-hides.
 let toastTimer = null;
+function hideToast() {
+  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+  const el = $('toast');
+  if (el) el.classList.remove('show');
+}
 function showToast(msg, ms) {
   const el = $('toast');
   if (!el) return;
+  hideToast(); // retire the previous toast (its timer AND its .show) before this one's
   el.textContent = msg;
   el.classList.add('show');
-  if (toastTimer) clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { el.classList.remove('show'); toastTimer = null; }, ms || 8000);
 }
 // Set up ws.onclose for a tab — if the WS dies (server disconnect, session killed),
@@ -403,14 +440,7 @@ function setupTabClose(tab) {
     }
     try { tab.dataSub.dispose(); } catch {}
     tabs.splice(idx, 1);
-    if (wasActive) {
-      const next = tabs.length > 0 ? Math.min(idx, tabs.length - 1) : -1;
-      activeTab = -1; // sentinel: switchTab must NOT early-return — the replacement tab needs reconnecting
-      if (next >= 0) switchTab(next);
-      else resetTerminalWindow(); // last tab gone
-    } else if (activeTab > idx) {
-      activeTab--;
-    }
+    settleActiveAfterRemoval(idx, wasActive); // last tab gone
     renderTabs();
     const why = ev.reason ? ev.reason : 'connection closed';
     term.write('\x1b[90m[' + why + ' — ' + tab.key + ']\x1b[0m\r\n');
@@ -440,7 +470,7 @@ function openTab(key, opts) {
   updateLocalBadge(findSession(st.key));
   // Town view: move the active-desk highlight (red outline) to the new tab now —
   // don't wait for the next poll to catch up
-  if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = st.key; townView.needsRedraw = true; }
+  showTownSession(st.key);
   if (view === 'list') renderChips(); // move the selection ring to the new tab now
   syncTermButtons();
   return activeTab;
@@ -472,8 +502,7 @@ function switchTab(idx) {
     tabs[idx] = st; // replace in array so the onData closure's st IS tabs[idx]
     setupTabClose(st);
     // the reconnect gesture succeeded — retire any rate-limit/blip toast
-    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
-    const tEl = $('toast'); if (tEl) tEl.classList.remove('show');
+    hideToast();
   } else {
     tab.active = true;
     // The WS was never closed, so tmux won't redraw spontaneously: toggle the pty
@@ -500,7 +529,7 @@ function switchTab(idx) {
   // landed, or it was killed from another device): the strip/tab-bar updates below
   // must still happen, so never let the badge tear down the switch
   if (ss) updateLocalBadge(ss);
-  if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = cur.key; townView.needsRedraw = true; }
+  showTownSession(cur.key);
   renderTabs();
   if (view === 'list') renderChips(); // move the selection ring to the new tab now
   syncTermButtons();
@@ -512,16 +541,26 @@ function closeTab(idx) {
   try { tab.dataSub.dispose(); } catch {}
   try { tab.ws.close(); } catch {}
   tabs.splice(idx, 1);
-  // adjust activeTab
-  if (activeTab === idx) {
-    const next = tabs.length > 0 ? Math.min(idx, tabs.length - 1) : -1;
-    activeTab = -1; // sentinel: switchTab must NOT early-return — the replacement tab needs reconnecting
-    if (next >= 0) switchTab(next);
-    else resetTerminalWindow(); // last tab closed (detach() won't work — `active` is null in tab mode)
-  } else if (activeTab > idx) {
-    activeTab--;
-  }
+  // adjust activeTab (detach() can't do this job — `active` is null in tab mode)
+  settleActiveAfterRemoval(idx, activeTab === idx);
   renderTabs();
+}
+
+// After a tab is removed from `tabs`: if it was the selected one, move the
+// selection to the neighbour at the same index (or tear the window down when the
+// last one went) and mark `activeTab = -1` so switchTab does NOT early-return —
+// the replacement tab has to be reconnected. Otherwise only shift the selection
+// when the removed tab sat before it. Shared by setupTabClose's onclose and
+// closeTab (an intentional close).
+function settleActiveAfterRemoval(idx, wasSelected) {
+  if (!wasSelected) {
+    if (activeTab > idx) activeTab--;
+    return;
+  }
+  const next = tabs.length > 0 ? Math.min(idx, tabs.length - 1) : -1;
+  activeTab = -1; // sentinel: switchTab must NOT early-return — the replacement tab needs reconnecting
+  if (next >= 0) switchTab(next);
+  else resetTerminalWindow(); // the last tab went away
 }
 function renderTabs() {
   const bar = $('tabbar');
@@ -618,7 +657,7 @@ function attach(key, opts) {
     updateLocalBadge(s);
     if (hidden) setupBootReveal(st1, s); // +New boot flow works in tab mode too
     // Town view: highlight the newly selected tab's desk immediately
-    if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = st1.key; townView.needsRedraw = true; }
+    showTownSession(st1.key);
     renderTabs();
     syncTermButtons();
     return;
@@ -643,7 +682,7 @@ function attach(key, opts) {
   // the shortcut bar (⎋ Pg↑ Pg↓ ⌨) lights up the moment the ws is really open
   st.ws.addEventListener('open', () => { if (active === st) syncTermButtons(); });
   if (!hidden) {
-    if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = key; townView.needsRedraw = true; }
+    showTownSession(key);
     $('placeholder').style.display = 'none';
     $('t-detach').style.display = '';
     // no term.reset() here: detach() above already cleared the screen when a session
@@ -673,7 +712,7 @@ function legacyWsClose(st, key) {
     const sessionEnded = /session ended/i.test(ev.reason || '');
     const why = ev.reason ? ev.reason : 'detached — session still runs in tmux';
     detach(); // resets the terminal — the reason is written over the CLEAN screen (also cancels bootReveal)
-    if (wasBooting) $('modal-bg').classList.remove('open'); // don't leave the user on "starting…"
+    if (wasBooting) closeModal(modal); // don't leave the user on "starting…"
     if (sessionEnded) dropSession(key); // the tmux session is gone — kill its desk/chip now, not on the next poll
     term.write('\x1b[90m[' + why + ' — ' + key + ']\x1b[0m\r\n');
   };
@@ -686,18 +725,8 @@ function detach() {
   if (bootReveal) { clearTimeout(bootReveal.timer); bootReveal = null; } // a hidden +New attach is being torn down
   try { active.dataSub.dispose(); } catch {}
   try { active.ws.close(); } catch {}
-  active = null;
-  term.reset(); // clean screen: stale content must not linger behind the placeholder
-  if (view === 'town' && townView) { $('termwin').classList.remove('attached'); townView.activeKey = null; townView.needsRedraw = true; }
-  $('placeholder').style.display = 'flex';
-  $('t-detach').style.display = 'none';
-  syncTermButtons();
-  $('keys-bg').classList.remove('open');
-  $('rn-bg').classList.remove('open');
-  $('t-name').textContent = 'no session selected';
-  $('t-cwd').textContent = '';
-  $('t-local').style.display = 'none';
-  renderChips();
+  active = null; // before the reset: syncTermButtons() reads `active` to hide the termbar buttons
+  resetTerminalWindow();
 }
 
 // ---------- tab-mode toggle (Settings → "Session tabs") ----------
@@ -733,8 +762,7 @@ function collapseTabsToActive() {
   const bar = $('tabbar');
   if (bar) bar.style.display = 'none';
   // retire any rate-limit / blip toast — the tab UI it referred to is gone
-  if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
-  const tEl = $('toast'); if (tEl) tEl.classList.remove('show');
+  hideToast();
   // promote the kept tab to a plain attach
   st.active = true;
   if (!st.ws || st.wsDead || st.ws.readyState >= WebSocket.CLOSING) {
@@ -759,7 +787,7 @@ function collapseTabsToActive() {
   updateLocalBadge(s);
   markSeen(st.key);
   renderNeedsYouBadge();
-  if (view === 'town' && townView) { $('termwin').classList.add('attached'); townView.activeKey = st.key; townView.needsRedraw = true; }
+  showTownSession(st.key);
   syncTermButtons();
   renderChips();
 }
@@ -847,6 +875,25 @@ function syncTermButtons() {
   // drives the floating shortcut bar of the Town view on touch devices (CSS)
   document.body.classList.toggle('attached', !!conn);
   renderWinBar(); // windows follow the focused pane (attach / tab switch / split / detach)
+}
+
+// Town view: the floating terminal window belongs to the session `key`. Shared by
+// every attach path (chip, desk, tab open/switch, split) and the two teardown paths,
+// so the window's placement, the red active-desk outline and the town redraw all
+// follow the same rule: only when Space view is the live view.
+function showTownSession(key) {
+  if (view === 'town' && townView) {
+    $('termwin').classList.add('attached');
+    townView.activeKey = key;
+    townView.needsRedraw = true;
+  }
+}
+function clearTownSession() {
+  if (view === 'town' && townView) {
+    $('termwin').classList.remove('attached');
+    townView.activeKey = null;
+    townView.needsRedraw = true;
+  }
 }
 
 // The connection currently driving the terminal window: the non-tab `active`
@@ -1222,7 +1269,7 @@ function openRename(key) {
   $('rn-err').textContent = '';
   // pre-fill with the chip's label — the name the user sees and edits
   $('rn-name').value = displayName(s);
-  $('rn-bg').classList.add('open');
+  openModal($('rn-bg'));
   $('rn-name').focus();
   $('rn-name').select();
 }
@@ -1235,8 +1282,8 @@ async function doRename() {
   $('rn-err').textContent = 'renaming…';
   const wasActive = !!(active && active.key === rnKey);
   const { ok, d } = await api('/api/sessions/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: s.host, from: s.name, to: name }) });
-  if (!ok) { $('rn-err').textContent = d.error || 'failed'; return; }
-  $('rn-bg').classList.remove('open');
+  if (!ok) { showErr($('rn-err'), d); return; }
+  closeModal($('rn-bg'));
   if (wasActive) {
     active.key = keyOf(s.host, name);
     active.name = name;
@@ -1245,10 +1292,7 @@ async function doRename() {
   renderChips();
   refresh(); // reconciles the chip list (old name gone, new name present)
 }
-const rnBg = $('rn-bg');
-$('rn-cancel').onclick = () => rnBg.classList.remove('open');
-$('rn-ok').onclick = doRename;
-rnBg.addEventListener('click', (e) => { if (e.target === rnBg) rnBg.classList.remove('open'); });
+wireModal($('rn-bg'), { cancel: $('rn-cancel'), ok: $('rn-ok'), doOk: doRename });
 $('rn-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') doRename(); });
 
 // ---------- scrollback peek (GET /api/sessions/:host/:name/capture) ----------
@@ -1274,7 +1318,7 @@ function openPeek(key) {
   $('peek-meta').textContent = '';
   $('peek-text').textContent = '';
   $('peek-err').textContent = '';
-  $('peek-bg').classList.add('open');
+  openModal($('peek-bg'));
   loadPeek();
 }
 
@@ -1285,7 +1329,7 @@ async function loadPeek() {
   $('peek-err').textContent = 'reading…';
   const { ok, d } = await api(`/api/sessions/${encodeURIComponent(s.host)}/${encodeURIComponent(s.name)}/capture?lines=${peekLines}`);
   if (peekKey !== key) return; // the modal was retargeted while this was in flight
-  if (!ok) { $('peek-err').textContent = d.error || 'failed'; return; }
+  if (!ok) { showErr($('peek-err'), d); return; }
   $('peek-err').textContent = '';
   const text = typeof d.text === 'string' ? d.text : '';
   $('peek-text').textContent = text || '(pane is empty)';
@@ -1297,17 +1341,15 @@ async function loadPeek() {
 }
 
 {
-  const peekBg = $('peek-bg');
-  const close = () => { peekBg.classList.remove('open'); peekKey = null; };
-  $('peek-close').onclick = close;
+  // peekKey must be cleared on every close path (the in-flight loadPeek() checks it)
+  const closePeek = wireModal($('peek-bg'), { cancel: $('peek-close'), onClose: () => { peekKey = null; } });
   $('peek-refresh').onclick = () => loadPeek();
   $('peek-more').onclick = () => { peekLines = Math.min(2000, peekLines + 200); loadPeek(); };
   $('peek-attach').onclick = () => {
     const key = peekKey;
-    close();
+    closePeek();
     if (key) attach(key); // peek is read-only; this is the explicit "take over"
   };
-  peekBg.addEventListener('click', (e) => { if (e.target === peekBg) close(); });
 }
 
 // ---------- kill session (DELETE /api/sessions/:host/:name) ----------
@@ -1342,17 +1384,17 @@ function openKill(key) {
     ? `tmux kill-session — ${others} other client${others > 1 ? 's are' : ' is'} attached and will be disconnected. Unsaved work in the pane is lost.`
     : 'tmux kill-session — unsaved work in the pane is lost.';
   what.append(line2);
-  $('kill-bg').classList.add('open');
+  openModal($('kill-bg'));
   $('kill-cancel').focus(); // safe default: killing is destructive, never pre-focus the ✕
 }
 async function doKill() {
   const s = findSession(killKey);
-  if (!s) { $('kill-bg').classList.remove('open'); return; }
+  if (!s) { closeModal($('kill-bg')); return; }
   const key = killKey;
   $('kill-err').textContent = 'killing…';
   const { ok, d } = await api(`/api/sessions/${encodeURIComponent(s.host)}/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
-  if (!ok) { $('kill-err').textContent = d.error || 'failed'; return; }
-  $('kill-bg').classList.remove('open');
+  if (!ok) { showErr($('kill-err'), d); return; }
+  closeModal($('kill-bg'));
   // our own pty dies server-side; the terminal must not stay pointed at a dead session.
   // Closing it here also closes legacy attach/tabs on it, which is what the user asked for.
   if (active && active.key === key) detach();
@@ -1362,12 +1404,7 @@ async function doKill() {
   renderChips();
   showToast(`killed ${s.host}:${s.name}`);
 }
-{
-  const killBg = $('kill-bg');
-  $('kill-cancel').onclick = () => killBg.classList.remove('open');
-  $('kill-ok').onclick = doKill;
-  killBg.addEventListener('click', (e) => { if (e.target === killBg) killBg.classList.remove('open'); });
-}
+wireModal($('kill-bg'), { cancel: $('kill-cancel'), ok: $('kill-ok'), doOk: doKill });
 
 // ---------- rendering: one section per host (automatic, no manual grouping) ----------
 // Reconcile in place: a full rebuild every 5 s poll (any field change, e.g. one
@@ -1563,20 +1600,13 @@ function refreshHostVis() {
 }
 const allHostsHidden = () => hosts.length > 0 && hosts.every((h) => isHostHidden(h.name));
 {
-  const hvBg = $('hv-bg');
-  const open = () => {
-    renderHostVisList();
-    hvBg.classList.add('open');
-  };
-  const close = () => hvBg.classList.remove('open');
-  $('hostvis').onclick = open;
-  $('hv-close').onclick = close;
+  wireModal($('hv-bg'), { cancel: $('hv-close') }); // no ok button: the 👁 popup acts and stays open
+  $('hostvis').onclick = () => { renderHostVisList(); openModal($('hv-bg')); };
   $('hv-all').onclick = () => {
     for (const h of hosts) setHostHidden(h.name, false);
     refreshHostVis();
     showToast('all hosts shown');
   };
-  hvBg.addEventListener('click', (e) => { if (e.target === hvBg) close(); });
 }
 
 function renderChips() {
@@ -2325,11 +2355,10 @@ function hostDefaultCmd(name) {
   const c = h && typeof h.cmd === 'string' && h.cmd.trim() ? h.cmd.trim() : defaultCmd;
   return c;
 }
-$('new-session').onclick = () => { $('ns-err').textContent = ''; $('ns-name').value = ''; $('ns-cwd').value = ''; $('ns-cmd').value = ''; $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); $('ns-ok').disabled = false; hideDirs(); renderCmdPresets(); modal.classList.add('open'); $('ns-name').focus(); };
+$('new-session').onclick = () => { $('ns-err').textContent = ''; $('ns-name').value = ''; $('ns-cwd').value = ''; $('ns-cmd').value = ''; $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); $('ns-ok').disabled = false; hideDirs(); renderCmdPresets(); openModal(modal); $('ns-name').focus(); };
 $('ns-host').addEventListener('change', () => { $('ns-cmd').placeholder = hostDefaultCmd($('ns-host').value); renderCmdPresets(); });
-$('ns-cancel').onclick = () => closeNewModal();
-modal.addEventListener('click', (e) => { if (e.target === modal) closeNewModal(); });
-$('ns-ok').onclick = async () => {
+wireModal(modal, { cancel: $('ns-cancel'), ok: $('ns-ok'), doOk: doNewSession, onClose: closeNewModal });
+async function doNewSession() {
   const host = $('ns-host').value;
   const name = $('ns-name').value.trim();
   const cwd = $('ns-cwd').value.trim() || undefined;
@@ -2349,7 +2378,7 @@ $('ns-ok').onclick = async () => {
     $('ns-err').textContent = 'network error';
     return;
   }
-  if (!r.ok) { ok.disabled = false; $('ns-err').textContent = d.error || 'failed'; return; }
+  if (!r.ok) { ok.disabled = false; showErr($('ns-err'), d); return; }
   // Keep the modal open ("starting…") and attach HIDDEN: the terminal window is
   // revealed only once the command produces visible output (or after a timeout),
   // so the user never sees an empty window while a slow command (pi-bolt) boots.
@@ -2360,7 +2389,7 @@ $('ns-ok').onclick = async () => {
   attach(keyOf(host, name), { hidden: true, host, name });
   // ok stays disabled — the modal is closed on reveal (or the user cancels, which
   // reveals). It's re-enabled the next time the +New modal is opened.
-};
+}
 
 // ---------- config editor (friendly form) ----------
 const cfgBg = $('cfg-bg');
