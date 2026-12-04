@@ -354,7 +354,7 @@ Response: `{"addresses": ["192.168.1.10", …]}`
 GET /api/version
 ```
 
-Response: `{"version": "0.2.5"}`
+Response: `{"version": "1.0.0"}`
 
 ## Logout
 
