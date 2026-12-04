@@ -34,11 +34,10 @@ What you get, at a glance — full detail in **[FEATURES.md](FEATURES.md)**:
 
 ## Install
 
-**Prereqs:** `node` ≥ 20, `tmux`, and `openssl` for the self-signed TLS cert.
-On **Linux** `node-pty` is compiled from source (upstream ships prebuilt binaries
-for macOS and Windows only), so the install also needs a toolchain: `python3`,
-`make`, a C++ compiler and your node's headers — Debian/Ubuntu
-`sudo apt install build-essential python3`, openSUSE
+**Prereqs:** `node` ≥ 20, `tmux`, `openssl` (self-signed cert). On **Linux**
+`node-pty` compiles from source (upstream ships macOS/Windows binaries only), so
+the npm install also needs `python3`, `make`, a C++ compiler and your node's
+headers — Debian/Ubuntu `sudo apt install build-essential python3`, openSUSE
 `sudo zypper in gcc-c++ make python3 nodejs-devel`.
 
 ### Quick install (one command)
@@ -47,42 +46,29 @@ for macOS and Windows only), so the install also needs a toolchain: `python3`,
 curl -fsSL https://raw.githubusercontent.com/aginies/tmux-webhub/master/install.sh | sh
 ```
 
-It checks the prerequisites, installs the npm package (falling back to
-`~/.npm-global` when the global prefix is not writable, instead of telling you
-to sudo the whole script) and runs `tmux-webhub setup`, which:
+It checks the prereqs, installs the npm package (into `~/.npm-global` when the
+global prefix is not writable, rather than asking you to sudo the whole script)
+and runs `tmux-webhub setup`, which writes `~/.tmux-webhub/config.json` (generated
+token, cert/key paths pinned, a `localhost` host), a systemd **user** unit for
+*this* install (enabled; linger optional) and prints the URL + token. Open it.
 
-- creates `~/.tmux-webhub/config.json` with a generated token, the cert/key paths
-  pinned there and a `localhost` host (this machine) already in the list — add
-  remote hosts in ⚙ → *Hosts* (hot-reloaded) or in the file;
-- writes a correct systemd **user** unit for *this* install and enables it
-  (linger optional — needed to keep running after logout);
-- prints the URL and the token.
-
-Then open the URL it printed. Prefer to read a script before it runs as you?
+Prefer to read the script before it runs, or to skip it entirely:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/aginies/tmux-webhub/master/install.sh -o install.sh
 less install.sh && sh install.sh
+npm install -g tmux-webhub && tmux-webhub setup     # no script at all
 ```
 
-And the same thing with no script at all, if you already have node + npm:
-
-```sh
-npm install -g tmux-webhub && tmux-webhub setup
-```
-
-`install.sh` ([in this repo](install.sh)) also accepts `--version <v>`,
+`install.sh` ([in this repo](install.sh)) also takes `--version <v>`,
 `--prefix <dir>`, `--no-setup`, `--yes` (non-interactive), `--no-systemd`,
 `--dry-run` and `--uninstall`.
 
-> **`tmux-webhub setup` on its own** (installed from a tarball or a git
-> checkout, or re-running it later): it creates `~/.tmux-webhub/config.json`
-> (generated token, cert paths pinned there), writes the systemd **user** unit
-> pointing at your install, enables it (+ optional linger), and prints the URL +
-> token. Re-run it any time to regenerate the unit (`--dry-run` previews,
-> `--yes` is non-interactive); on an existing install it **migrates** your
-> current config (token/hosts/2FA/cert) rather than resetting it. The numbered
-> steps below are the manual equivalent.
+> **`tmux-webhub setup` on its own** (tarball, git checkout, or re-run later) does
+> the same: config + systemd **user** unit pointing at your install + URL/token.
+> It **migrates** an existing config (token/hosts/2FA/cert) instead of resetting
+> it; `--dry-run` previews, `--yes` is non-interactive. The numbered steps below
+> are the manual equivalent.
 
 ### 1. Install the server
 
@@ -101,9 +87,9 @@ This installs the `tmux-webhub` server command and the `pitux` helper.
 
 ### 2. Create a config file
 
-The server looks for `config.json` in `$PC_CONFIG_FILE` if set, else in the
-**directory you start it in**, else next to `server.js` in the install. So with a
-global install, keep the config in its own directory and start it from there:
+The server looks for `config.json` in `$PC_CONFIG_FILE`, else in the **directory
+you start it in**, else next to `server.js`. With a global install, keep it in its
+own directory and start it from there:
 
 ```sh
 mkdir -p ~/.tmux-webhub && cd ~/.tmux-webhub
@@ -112,8 +98,8 @@ cp "$(npm root -g)/tmux-webhub/config.example.json" ./config.json
 ```
 
 Relative `cert` / `key` paths resolve against the config file's directory, so the
-self-signed cert lands in `~/.tmux-webhub/.certs/` (in a git checkout it stays
-next to `server.js`, unchanged).
+self-signed cert lands in `~/.tmux-webhub/.certs/` (in a git checkout, next to
+`server.js`).
 
 ### 3. Configure
 
@@ -132,12 +118,11 @@ Every field is documented in [docs/CONFIG.md](docs/CONFIG.md); a quick example:
 }
 ```
 
-- A host with no `ssh` runs commands **locally**. A host with `ssh` reaches
-  **remote** machines over SSH, using the daemon user's SSH identity (their keys
-  or agent), key auth only — so make sure `~/.ssh/known_hosts` has each host
-  key.
+- No `ssh` = commands run **locally**; with `ssh` the host is reached over SSH
+  as the daemon user (their keys/agent), key auth only — so `~/.ssh/known_hosts`
+  needs each host key.
 - `cmd` is the command started in new sessions (default `pi`); set `PI_CMD` or a
-  per-host `cmd` to anything else (`pi-bolt`, `htop`, `bash`).
+  per-host `cmd` for anything else (`pi-bolt`, `htop`, `bash`).
 
 ### 4. Run it
 
@@ -145,22 +130,19 @@ Every field is documented in [docs/CONFIG.md](docs/CONFIG.md); a quick example:
 tmux-webhub        # from the config directory; or: PC_CONFIG_FILE=~/.tmux-webhub/config.json tmux-webhub
 ```
 
-On first start a self-signed TLS cert is generated in `.certs/` inside the config
+The first start generates a self-signed TLS cert in `.certs/` in the config
 directory; the browser shows a one-time "insecure connection" interstitial —
-accept it.
-
-Then open **https://<host>:8787** in a browser and enter the token from
-`config.json`. The cookie keeps you logged in for 30 days; ⚙ → *Log out* to sign
+accept it. Then open **https://<host>:8787** and enter the token from
+`config.json`. The cookie keeps you logged in for 30 days; ⚙ → *Log out* signs
 out (with 2FA enrolled, that also deletes the session server-side).
 
-**Two-factor (TOTP).** Set `"twoFA": "required"` (or `"optional"`) in
-`config.json` and restart. The first login enrolls it: scan the QR code with any
-authenticator app (or type the base32 secret), confirm with a 6-digit code. From
-then on every login needs **token + code**, and the raw token alone no longer
-grants access anywhere (page, API, WebSocket). Wrong codes share the token rate
-limit. Disable it from ⚙ → *two-factor* with a fresh code (the phone must be in
-hand); if the phone is lost, delete the `totp` key in `config.json`. The full
-model — TLS, cookies, CSRF, rate limiting — is in
+**Two-factor (TOTP).** Set `"twoFA": "required"` (or `"optional"`) and restart.
+The first login enrolls it: scan the QR with any authenticator app (or type the
+base32 secret), confirm with a 6-digit code. From then on every login needs
+**token + code**, and the token alone grants nothing (page, API, WebSocket);
+wrong codes share the token rate limit. Disable from ⚙ → *two-factor* with a
+fresh code (phone in hand); if the phone is lost, delete the `totp` key in
+`config.json`. Full model — TLS, cookies, CSRF, rate limiting — in
 [docs/SECURITY.md](docs/SECURITY.md).
 
 ![2FA QR code enrollment](images/2fa_qr.png)
@@ -184,9 +166,8 @@ model — TLS, cookies, CSRF, rate limiting — is in
 - **Stop:** `Ctrl+C`, or `pkill -f 'node server.js'`.
 - **Restart** with new server settings: stop, edit `config.json` (or the ⚙
   editor), start again.
-- **Keep it alive** without a terminal — the easy way is the wizard, which
-  writes a correct unit (right `ExecStart`/`WorkingDirectory` for your install)
-  and enables it:
+- **Keep it alive** without a terminal — the wizard writes a correct unit (right
+  `ExecStart`/`WorkingDirectory`) and enables it:
   ```sh
   tmux-webhub setup
   ```
@@ -194,7 +175,7 @@ model — TLS, cookies, CSRF, rate limiting — is in
   ```sh
   setsid nohup node server.js >> tmux-webhub.log 2>&1 &
   ```
-  Or a systemd **user** unit by hand (the repo ships `deploy/tmux-webhub.service`):
+  Or a systemd **user** unit by hand (repo ships `deploy/tmux-webhub.service`):
   ```sh
   mkdir -p ~/.config/systemd/user
   cp deploy/tmux-webhub.service ~/.config/systemd/user/
@@ -207,10 +188,10 @@ model — TLS, cookies, CSRF, rate limiting — is in
 
 ## Debugging
 
-The server logs to stderr (the systemd journal picks it up). Default level is
-`info` — logins, host add/remove/toggle, offline/online transitions, attach
-failures and crashes. `debug` adds every ssh/local command (with duration and
-exit status), per-host poll results, and an HTTP/WS access line.
+The server logs to stderr (the systemd journal picks it up). `info` (default):
+logins, host add/remove/toggle, offline/online transitions, attach failures,
+crashes. `debug` adds every ssh/local command (duration + exit status), per-host
+poll results and an HTTP/WS access line.
 
 ```sh
 journalctl --user -u tmux-webhub -f                # follow the log
@@ -219,9 +200,9 @@ PC_LOG_LEVEL=debug node server.js                  # verbose, foreground
 node server.js --debug                             # same, as a flag
 ```
 
-Log level precedence: `PC_LOG_LEVEL` env > `"logLevel"` in `config.json`
-(`debug`/`info`/`warn`/`error`) > `--debug` flag > `info`. A restart is needed
-for a level change (the config editor's restart note applies).
+Precedence: `PC_LOG_LEVEL` > `"logLevel"` in `config.json`
+(`debug`/`info`/`warn`/`error`) > `--debug` > `info`. A level change needs a
+restart.
 
 What to look for when something misbehaves:
 
@@ -235,20 +216,19 @@ What to look for when something misbehaves:
   exception` log the full stack.
 
 Secrets are never logged: token / TOTP / cookie values are masked, and the WS
-`?token=` query string is deliberately kept out of the log lines.
+`?token=` query string stays out of the log lines.
 
 **From the browser / phone** — `GET /api/debug` (authed) shows what the server
-sees right now: version, uptime, log level, WS client count, and per-host
-`state` / `lastPollAt` / `lastError` / session count — no shell on the box
-needed to see why a host is offline or a poll is stale:
+sees now — version, uptime, log level, WS client count and per-host
+`state` / `lastPollAt` / `lastError` / session count — no shell needed:
 
 ```sh
 curl -k -b 'pc_token=…' https://host:8787/api/debug | jq
 ```
 
-**File log** — set `"logFile"` in `config.json` (e.g. `"logFile":
-"tmux-webhub.log"`, relative to the install dir) to also append JSON lines to a
-file, size-rotated 5 MB × 3. Off by default; the journal is the primary sink.
+**File log** — `"logFile"` in `config.json` (e.g. `"tmux-webhub.log"`, relative to
+the install dir) also appends JSON lines to a file, rotated 5 MB × 3. Off by
+default; the journal is the primary sink.
 
 ## Uninstall
 
@@ -257,12 +237,11 @@ tmux-webhub uninstall
 ```
 
 Stops + disables + removes the systemd user unit, offers to disable linger, runs
-`npm uninstall -g tmux-webhub` (npm installs only), and removes the config dir
-`~/.tmux-webhub`. The config-dir removal is **prompted** — it deletes the access
-token, the TOTP 2FA secret (enrollment is wiped) and the TLS cert (regenerated on
-next run). `--yes` is non-interactive; `--keep-config` keeps the config dir. For a
-git checkout it prints the `rm -rf <checkout>` for you to run — it never deletes
-a repo on its own.
+`npm uninstall -g tmux-webhub` (npm installs only) and removes the config dir
+`~/.tmux-webhub` — that last one is **prompted**, since it deletes the access
+token, the TOTP secret (enrollment wiped) and the TLS cert (regenerated on next
+run). `--yes` is non-interactive, `--keep-config` keeps the dir. For a git
+checkout it prints the `rm -rf <checkout>`; it never deletes a repo itself.
 
 By hand:
 
@@ -277,32 +256,29 @@ rm -rf ~/.tmux-webhub                # token + 2FA secret + TLS cert
 
 ## Config editor
 
-The ⚙ button opens a modal to edit `config.json` in the browser. The write is
-atomic and JSON-validated, so a broken file can never be saved.
+The ⚙ button edits `config.json` from the browser; the write is atomic and
+JSON-validated, so a broken file can never be saved.
 
 ![Config editor](images/settings.png)
 
-- **Hosts** — "+ Add host" appends a row; each row has `name`, `ssh`
-  (`user@host[:port]`, empty = local), `cmd`, and an on/off switch; ↑/↓ reorder, ✕
-  removes. The host list is **live-reloaded** — a new host starts being polled
-  immediately, no restart.
-- **Bind address** — the `host` field offers `0.0.0.0` plus every real address
-  of the server (fetched live from it), so picking the right network interface
-  is a click.
+- **Hosts** — "+ Add host" appends a row (`name`, `ssh` = `user@host[:port]`, empty
+  = local, `cmd`, on/off switch); ↑/↓ reorder, ✕ removes. **Live-reloaded** — a new
+  host is polled immediately, no restart.
+- **Bind address** — `host` offers `0.0.0.0` plus every real address of the server
+  (fetched live).
 - **Token** — always masked; typing a new value replaces it.
-- **Two-factor** — shows the enrollment state; disable with a fresh 6-digit
-  code.
+- **Two-factor** — enrollment state; disable with a fresh 6-digit code.
 - **Theme** — Space (default), classic dark, light, or high contrast (browser
   only, `localStorage`).
 - **Crew** — Minions, evil minions or astronauts in the Space view (browser only,
   applies live).
 - **Log out** — ends this browser's session (with 2FA: deleted server-side).
 
-Themes and crew are detailed in [FEATURES.md](FEATURES.md#themes-and-crew).
+Theme and crew detail: [FEATURES.md](FEATURES.md#themes-and-crew).
 
-The host list, per-host `cmd` and the `token` apply immediately (the token is
-hot-reloaded); server settings (`port`, `tls`, `cert`, `key`, `pollMs`,
-`netDisplay`, `windows`, `twoFA`, `logLevel`, `logFile`) need a restart.
+Host list, per-host `cmd` and `token` apply immediately (hot-reloaded); server
+settings (`port`, `tls`, `cert`, `key`, `pollMs`, `netDisplay`, `windows`,
+`twoFA`, `logLevel`, `logFile`) need a restart.
 
 ## Environment variables
 
@@ -320,8 +296,8 @@ Override the config file for deployment-time settings:
 
 ## Technical detail
 
-The overview above is enough to run it. For how it works under the hood, the
-full config reference, the REST API, and the security model, see the docs:
+The overview above is enough to run it. Under the hood, the full config
+reference, the REST API and the security model:
 
 - **[FEATURES.md](FEATURES.md)** — the full feature list: sessions and hosts,
   activity and notifications, the Space station view, themes and crew, the
