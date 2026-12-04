@@ -166,6 +166,14 @@ fresh code (phone in hand); if the phone is lost, delete the `totp` key in
 - **Stop:** `Ctrl+C`, or `pkill -f 'node server.js'`.
 - **Restart** with new server settings: stop, edit `config.json` (or the ⚙
   editor), start again.
+- **After an update, reload with the cache bypassed** — if the page still shows
+  the old UI (Space view, a dialog, a stale style), force a full reload:
+  `Ctrl+Shift+R` / `Ctrl+F5` (or DevTools → Network → *Disable cache*), and on
+  mobile clear the site data. The server serves its own files (`app.js`,
+  `town.js`, `space-art.js`) as `no-cache` + ETag, so a normal reload normally
+  revalidates — but a proxy, an aggressive browser cache or a long-lived tab can
+  still hand you the previous bundle after the upgrade. Hard-reloading is the
+  fix, and it is the first thing to try before reporting a UI bug.
 - **Keep it alive** without a terminal — the wizard writes a correct unit (right
   `ExecStart`/`WorkingDirectory`) and enables it:
   ```sh
