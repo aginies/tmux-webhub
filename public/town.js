@@ -76,7 +76,6 @@
   class TownView {
     constructor(canvas, api) {
       this.cv = canvas;
-      this.ctx = canvas.getContext('2d');
       this.api = api; // { attach(key) }
       this.tip = document.getElementById('town-tip');
       this.on = false;
